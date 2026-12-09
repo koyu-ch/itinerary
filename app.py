@@ -18,6 +18,7 @@ from travel_planner import (
     itinerary_changes,
     meal_label,
     must_visit_coverage,
+    normalize_plan_slots,
     plan_trip,
     trip_request,
 )
@@ -156,6 +157,12 @@ if "result" not in st.session_state and st.button("查看京都行程範例"):
 if "result" in st.session_state:
     result = st.session_state.result
     trip, plan = result["trip"], result["plan"]
+    normalized = normalize_plan_slots(plan)
+    if normalized != plan:
+        plan = normalized
+        result = {**result, "plan": plan}
+        st.session_state.result = result
+        st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
     st.divider()
     if result.get("sample"):
         st.info("目前顯示京都範例。要規劃自己的行程，請使用上方旅遊需求表單。")

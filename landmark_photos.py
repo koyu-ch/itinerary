@@ -166,9 +166,17 @@ def find_landmark_photos(trip, plan, skip_names=()):
     names = {name: activity_titles(name) for _, name, _ in activities}
     local = {name: local_photo(name, f"{trip['destination']} {area}") for _, name, area in activities}
     titles = sorted({title for name in names if not local[name] for title in names[name]})
-    chinese = [title for title in titles if re.search(r"[\u3400-\u9fff]", title)][:50]
-    latin = [title for title in titles if not re.search(r"[\u3400-\u9fff]", title)][:50]
-    images = {**wikipedia_images("zh", chinese), **wikipedia_images("en", latin)}
+    by_language = {"zh": [], "en": [], "ko": []}
+    for title in titles:
+        if re.search(r"[\uac00-\ud7a3]", title):
+            by_language["ko"].append(title)
+        elif re.search(r"[\u3400-\u9fff]", title):
+            by_language["zh"].append(title)
+        else:
+            by_language["en"].append(title)
+    images = {}
+    for language, query_titles in by_language.items():
+        images.update(wikipedia_images(language, query_titles[:50]))
     info = commons_info(list(dict.fromkeys(images.values()))[:40])
     matches = {
         name: next(((title, images[title]) for title in candidates if title in images and images[title] in info), None)

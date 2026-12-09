@@ -1,6 +1,6 @@
 from copy import deepcopy
 
-from travel_planner import LOCAL_TIME, MEALS, SLOTS, PlannerError, time_slot, validate_plan
+from travel_planner import LOCAL_TIME, MEALS, SLOTS, PlannerError, validate_plan
 
 
 def edit_itinerary(trip, previous, day_number, slot, activities, meal):
@@ -27,11 +27,7 @@ def edit_itinerary(trip, previous, day_number, slot, activities, meal):
     else:
         cleaned_meal = None
 
-    day[slot] = []
-    for item in cleaned_activities:
-        day[time_slot(item["arrival"], slot)].append(item)
-    for period in SLOTS:
-        day[period].sort(key=lambda item: item.get("arrival", ""))
+    day[slot] = cleaned_activities
     meals = day.setdefault("meals", {})
     if cleaned_meal:
         meals[slot] = cleaned_meal
@@ -41,7 +37,7 @@ def edit_itinerary(trip, previous, day_number, slot, activities, meal):
     limit = trip["daily_activity_limit"]
     if sum(len(day[period]) for period in SLOTS) > limit:
         raise PlannerError(f"這一天超過目前步調的 {limit} 項活動上限。請先移除一項活動。")
-    validate_plan(updated, trip)
+    updated = validate_plan(updated, trip)
 
     affected = []
     if sorted(item["name"] for item in original_activities) != sorted(item["name"] for item in cleaned_activities):

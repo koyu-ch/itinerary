@@ -70,6 +70,7 @@ TERRACOTTA = "#C66542"
 FILLS = ("#FFD974", "#FFB087", "#F9C95E", "#CADD9D", "#FFB4A1")
 ATLAS = Path(__file__).with_name("assets") / "landmark-stickers.png"
 TRAVEL_ATLAS = ATLAS.with_name("travel-stickers.png")
+SEOUL_ATLAS = ATLAS.with_name("seoul-stickers.png")
 LANDMARKS = (
     ("東京鐵塔", "东京铁塔", "東京タワー", "tokyo tower"),
     ("淺草寺", "浅草寺", "淺草觀音寺", "雷門", "senso-ji", "sensō-ji", "kaminarimon"),
@@ -82,13 +83,24 @@ LANDMARKS = (
     ("仲見世通", "仲見世商店街", "nakamise"),
     ("隅田川", "sumida river"),
     ("芝公園", "shiba park"),
+    (),  # The last travel sticker is the guide's luggage decoration.
+    ("景福宮", "景福宫", "gyeongbokgung", "경복궁"),
+    ("北村韓屋", "北村韩屋", "bukchon", "북촌한옥마을", "북촌"),
+    ("南山塔", "南山首爾塔", "南山首尔塔", "首爾塔", "首尔塔", "n seoul tower", "namsan tower", "n서울타워", "남산서울타워"),
+    ("明洞", "myeongdong", "myeong-dong", "명동"),
+    ("東大門設計廣場", "东大门设计广场", "dongdaemun design plaza", "동대문디자인플라자", "ddp"),
+    ("清溪川", "cheonggyecheon", "청계천"),
 )
+
+
+def atlas_for(index):
+    return (ATLAS, TRAVEL_ATLAS, SEOUL_ATLAS)[index // 6]
 
 
 def landmark_index(name, location):
     name = name.casefold()
     for index, aliases in enumerate(LANDMARKS):
-        if not (ATLAS if index < 6 else TRAVEL_ATLAS).is_file():
+        if not atlas_for(index).is_file():
             continue
         if index == 4 and not re.search(r"京都|kyoto|東山", location, re.I):
             continue
@@ -104,9 +116,9 @@ def illustrated_activity_names(trip, plan):
     }
 
 
-@lru_cache(maxsize=12)
+@lru_cache(maxsize=18)
 def sticker(index):
-    asset = ATLAS if index < 6 else TRAVEL_ATLAS
+    asset = atlas_for(index)
     if not asset.is_file():
         return None
     with Image.open(asset) as sheet:

@@ -74,7 +74,7 @@ day 從 1 連續編號；同一天盡量集中在相近區域，首末日保留�
 每項活動提供簡短名稱、預計抵達時間 arrival、預計離開時間 departure 及說明。
 每天都要有 meals，依序用 morning、afternoon、evening 表示三餐。每餐必填 time、food、location。
 所有時間均使用該景點當地的 24 小時制 HH:MM。離開時間需晚於抵達時間，同一天活動依時間排列並留交通緩衝。
-以活動抵達時間分組：上午早於 12:00、下午從 12:00 到 17:59、晚上從 18:00 起。
+上午活動在 12:00 前開始；從 12:00 起的活動，若到 17:00 已結束則列下午，離開時間超過 17:00 就列晚上。
 跨午夜的交通拆成兩天安排。時間是旅遊排程，避免虛構確切營業時間、班次、售價或已查證的來源。
 每天獨立列出早餐、午餐、晚餐的用餐時間、具體菜色與適合用餐的地區或地點類型。
 配合飲食偏好、預算和附近活動，三餐菜色盡量有變化，同一餐勿列出重複菜名。
@@ -85,7 +85,8 @@ day 從 1 連續編號；同一天盡量集中在相近區域，首末日保留�
 known_costs 中已有金額的類別由系統覆蓋，安排時務必將已知金額納入預算。
 預算不足時仍提供可行的取捨。行程與估算均為初步規劃；總金額和預算狀態由程式計算。
 若收到 previous_plan 和 revision，只修改要求涉及的活動、餐點及費用。其餘安排保留。
-若有 scope，只有指定的日期或日期時段可改動；該時段須配合其他保留活動的起訖時間。"""
+若有 scope，只有指定的日期或日期時段可改動；該時段須配合其他保留活動的起訖時間。
+修改指定時段時，把本次修改的活動先留在 scope.slot 原欄位，程式會依新的時間重新分欄。"""
 
 
 def trip_request(origin, destination, departure, days, people, currency, budget,
@@ -166,12 +167,28 @@ def request_groq(api_key, payload, json_mode=False):
         raise PlanFormatError("AI 回傳的行程不完整，請重試。") from None
 
 
-def time_slot(time, fallback):
+def time_slot(time, fallback, departure=None):
     if not time or not LOCAL_TIME.fullmatch(time):
         return fallback
     if time < "12:00":
         return "morning"
-    return "afternoon" if time < "18:00" else "evening"
+    if time > "17:00" or (departure and LOCAL_TIME.fullmatch(departure) and departure > "17:00"):
+        return "evening"
+    return "afternoon"
+
+
+def normalize_plan_slots(plan):
+    days = []
+    for day in plan["days"]:
+        slots = {period: [] for period in SLOTS}
+        for period in SLOTS:
+            for activity in day[period]:
+                target = time_slot(activity.get("arrival"), period, activity.get("departure"))
+                slots[target].append(activity)
+        for activities in slots.values():
+            activities.sort(key=lambda item: item.get("arrival", ""))
+        days.append({**day, **slots})
+    return {**plan, "days": days}
 
 
 def must_visit_coverage(trip, plan):
@@ -194,6 +211,7 @@ def must_visit_coverage(trip, plan):
 
 
 def validate_plan(plan, trip, trimmed=False):
+    plan = normalize_plan_slots(plan)
     days = plan["days"]
     if [day["day"] for day in days] != list(range(1, trip["days"] + 1)):
         raise PlannerError("AI 回傳的天數不符合需求，請重試。")
@@ -209,7 +227,8 @@ def validate_plan(plan, trip, trimmed=False):
             day[slot] = day[slot][:keep[position]]
         trimmed = True
     for day in days:
-        activities = [activity for slot in SLOTS for activity in day[slot]]
+        activities = sorted((activity for slot in SLOTS for activity in day[slot]),
+                            key=lambda item: item.get("arrival", ""))
         arrivals = [activity.get("arrival") for activity in activities]
         departures = [activity.get("departure") for activity in activities]
         meals = day.get("meals", {})
@@ -265,16 +284,6 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
                 json_mode = not json_mode
                 continue
             try:
-                for scheduled_day in plan["days"]:
-                    timed_slots = {period: [] for period in SLOTS}
-                    for period in SLOTS:
-                        for activity in scheduled_day[period]:
-                            start = time_slot(activity.get("arrival"), period)
-                            if scheduled_day["day"] == day and period == slot and start != slot:
-                                raise PlannerError("請將修改的活動排在指定時段，並保留其他活動的時間。")
-                            timed_slots[start].append(activity)
-                    for period, activities in timed_slots.items():
-                        scheduled_day[period] = sorted(activities, key=lambda item: item.get("arrival", ""))
                 trimmed = False
                 # A scoped edit preserves the original itinerary even if the model changes other days.
                 if previous is not None and day is not None:
@@ -283,6 +292,10 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
                     edited_day = plan["days"][day - 1]
                     preserved = list(previous["days"])
                     if slot:
+                        for activity in edited_day[slot]:
+                            target = time_slot(activity.get("arrival"), slot, activity.get("departure"))
+                            if target != slot and (slot, target) != ("afternoon", "evening"):
+                                raise PlannerError("請將修改的活動排在指定時段，並保留其他活動的時間。")
                         occupied = sum(len(preserved[day - 1][other]) for other in SLOTS if other != slot)
                         available = max(0, trip["daily_activity_limit"] - occupied)
                         trimmed = len(edited_day[slot]) > available
