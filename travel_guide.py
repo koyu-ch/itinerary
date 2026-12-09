@@ -1,0 +1,300 @@
+import os
+import re
+from datetime import date, timedelta
+from functools import lru_cache
+from io import BytesIO
+from pathlib import Path
+from urllib.parse import unquote
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+from travel_planner import MEALS, SLOTS, budget_summary, meal_label
+
+
+@lru_cache(maxsize=12)
+def guide_font(size, bold=False):
+    windows = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+    noto = Path("/usr/share/fonts/opentype/noto")
+    linux_face = "NotoSansCJK-Bold.ttc" if bold else "NotoSansCJK-Regular.ttc"
+    microsoft_face = "msjhbd.ttc" if bold else "msjh.ttc"
+    for path, index, variable in (
+        (windows / "NotoSansTC-VF.ttf", 0, True),
+        (noto / linux_face, 3, False),
+        (windows / microsoft_face, 0, False),
+        (Path("/System/Library/Fonts/PingFang.ttc"), 0, False),
+    ):
+        if path.is_file():
+            font = ImageFont.truetype(str(path), size=size, index=index)
+            if variable:
+                font.set_variation_by_axes([700 if bold else 400])
+            return font
+    raise OSError("找不到繁體中文字型。請安裝 Noto Sans CJK。")
+
+
+def wrap(text, font, width):
+    lines = []
+    for paragraph in str(text).splitlines():
+        current = ""
+        for token in re.findall(r"[A-Za-z0-9][A-Za-z0-9./:’+-]*|.", paragraph):
+            if font.getlength(token) > width:
+                pieces = token
+            else:
+                pieces = (token,)
+            for piece in pieces:
+                candidate = current + piece
+                if current and font.getlength(candidate) > width:
+                    lines.append(current.rstrip())
+                    current = piece.lstrip()
+                else:
+                    current = candidate.lstrip()
+        lines.append(current.rstrip())
+    return lines
+
+
+def draw_lines(draw, x, y, lines, font, color, step):
+    for line in lines:
+        draw.text((x, y), line, fill=color, font=font, anchor="lt")
+        y += step
+    return y
+
+
+COLUMN = 280
+GUTTER = 18
+MARGIN = 35
+PAPER = "#FFF3D7"
+CARD = "#FFFCF0"
+INK = "#4A2B20"
+MUTED = "#76513D"
+BORDER = "#A37151"
+TERRACOTTA = "#C66542"
+FILLS = ("#FFD974", "#FFB087", "#F9C95E", "#CADD9D", "#FFB4A1")
+ATLAS = Path(__file__).with_name("assets") / "landmark-stickers.png"
+TRAVEL_ATLAS = ATLAS.with_name("travel-stickers.png")
+LANDMARKS = (
+    ("東京鐵塔", "东京铁塔", "東京タワー", "tokyo tower"),
+    ("淺草寺", "浅草寺", "淺草觀音寺", "雷門", "senso-ji", "sensō-ji", "kaminarimon"),
+    ("東京晴空塔", "晴空塔", "東京スカイツリー", "skytree"),
+    ("澀谷十字路口", "涩谷十字路口", "涉谷十字路口", "忠犬八公", "八公銅像", "shibuya crossing"),
+    ("清水寺", "kiyomizu-dera", "kiyomizudera"),
+    ("大阪城", "osaka castle"),
+    ("機場", "机场", "空港", "airport"),
+    ("銀座", "ginza"),
+    ("仲見世通", "仲見世商店街", "nakamise"),
+    ("隅田川", "sumida river"),
+    ("芝公園", "shiba park"),
+)
+
+
+def landmark_index(name, location):
+    name = name.casefold()
+    for index, aliases in enumerate(LANDMARKS):
+        if not (ATLAS if index < 6 else TRAVEL_ATLAS).is_file():
+            continue
+        if index == 4 and not re.search(r"京都|kyoto|東山", location, re.I):
+            continue
+        if any(alias in name for alias in aliases):
+            return index
+    return None
+
+
+def illustrated_activity_names(trip, plan):
+    return {
+        item["name"] for day in plan["days"] for slot in SLOTS for item in day[slot]
+        if landmark_index(item["name"], f"{trip['destination']} {day['area']}") is not None
+    }
+
+
+@lru_cache(maxsize=12)
+def sticker(index):
+    asset = ATLAS if index < 6 else TRAVEL_ATLAS
+    if not asset.is_file():
+        return None
+    with Image.open(asset) as sheet:
+        cell_w, cell_h = sheet.width // 3, sheet.height // 2
+        cell = index % 6
+        x, y = (cell % 3) * cell_w, (cell // 3) * cell_h
+        cell = sheet.crop((x, y, x + cell_w, y + cell_h)).convert("RGBA")
+    bounds = cell.getchannel("A").getbbox()
+    return ImageOps.contain(cell.crop(bounds), (COLUMN - 28, 140)) if bounds else None
+
+
+def text_centered(draw, y, lines, font, color, step, width):
+    for line in lines:
+        draw.text((width // 2, y), line, font=font, fill=color, anchor="mt")
+        y += step
+    return y
+
+
+def arrow(draw, x, y, horizontal=False):
+    if horizontal:
+        draw.line((x - 7, y, x + 5, y), fill=TERRACOTTA, width=2)
+        draw.polygon([(x + 8, y), (x + 2, y - 5), (x + 2, y + 5)], fill=TERRACOTTA)
+        return
+    for offset in (0, 5, 10):
+        draw.ellipse((x - 1, y + offset, x + 1, y + offset + 2), fill=TERRACOTTA)
+    draw.polygon([(x, y + 20), (x - 4, y + 14), (x + 4, y + 14)], fill=TERRACOTTA)
+
+
+def small_photo(photo):
+    if not photo:
+        return None
+    try:
+        with Image.open(BytesIO(photo.data)) as source:
+            if source.width * source.height <= 30_000_000:
+                return ImageOps.contain(ImageOps.exif_transpose(source).convert("RGB"), (COLUMN - 38, 130))
+    except (OSError, ValueError, Image.DecompressionBombError):
+        pass
+    return None
+
+
+def day_card(trip, day, start, photos):
+    text_font, body_font, tiny_font = guide_font(22, True), guide_font(17), guide_font(14)
+    text_width = COLUMN - 30
+    location = f"{trip['destination']} {day['area']}"
+    photos_by_activity = {photo.activity or photo.name: photo for photo in photos}
+    steps = []
+    for period in SLOTS:
+        for item in day[period]:
+            index = landmark_index(item["name"], location)
+            artwork = sticker(index) if index is not None else None
+            photo = photos_by_activity.get(item["name"]) if artwork is None else None
+            artwork = artwork if artwork is not None else small_photo(photo)
+            caption = wrap(item["name"], text_font, text_width)
+            detail = wrap(item.get("detail", ""), body_font, text_width)
+            time = f"{item['arrival']}–{item['departure']}" if item.get("arrival") and item.get("departure") else SLOTS[period]
+            credit = wrap(f"{photo.author or photo.name} · {photo.license}", tiny_font, text_width) if photo and artwork else []
+            steps.append((artwork, caption, time, detail, credit))
+    meals = [
+        (label, wrap(meal_label(day["meals"][slot]), body_font, text_width - 32))
+        for slot, label in MEALS.items() if day.get("meals", {}).get(slot)
+    ]
+    area = wrap(day["area"], body_font, text_width)
+    header_end = 87 + len(area) * 24
+    step_height = sum((art.height + 10 if art else 0) + len(caption) * 28 + 22
+                      + len(detail) * 24 + len(credit) * 19 + 10
+                      for art, caption, _, detail, credit in steps)
+    meals_height = sum(max(24, len(lines) * 24) + 7 for _, lines in meals)
+    height = header_end + max(35, step_height + max(0, len(steps) - 1) * 24) + meals_height + (65 if meals else 23)
+
+    canvas = Image.new("RGBA", (COLUMN, height))
+    draw = ImageDraw.Draw(canvas)
+    draw.rounded_rectangle((1, 24, COLUMN - 2, height - 2), radius=19, fill=CARD, outline=BORDER, width=2)
+    draw.rounded_rectangle((68, 6, COLUMN - 68, 52), radius=21, fill=FILLS[(day["day"] - 1) % len(FILLS)],
+                           outline=BORDER, width=2)
+    draw.text((COLUMN // 2, 16), f"DAY {day['day']}", font=guide_font(25, True), fill=INK, anchor="mt")
+    formatted_date = start + timedelta(days=day["day"] - 1)
+    draw.text((COLUMN // 2, 62), f"{formatted_date:%m/%d}", font=guide_font(17, True), fill=TERRACOTTA, anchor="mt")
+    text_centered(draw, 85, area, body_font, MUTED, 24, COLUMN)
+    y = header_end
+    for step_index, (artwork, caption, time, detail, credit) in enumerate(steps):
+        if step_index:
+            arrow(draw, COLUMN // 2, y)
+            y += 24
+        if artwork:
+            origin = ((COLUMN - artwork.width) // 2, y)
+            if artwork.mode == "RGBA":
+                canvas.alpha_composite(artwork, origin)
+            else:
+                canvas.paste(artwork, origin)
+            y += artwork.height + 10
+        y = text_centered(draw, y, caption, text_font, INK, 28, COLUMN)
+        y = text_centered(draw, y, [time], body_font, TERRACOTTA, 22, COLUMN)
+        y = draw_lines(draw, 15, y, detail, body_font, MUTED, 24)
+        y = text_centered(draw, y, credit, tiny_font, MUTED, 19, COLUMN) + 10
+    if not steps:
+        y = text_centered(draw, y, ["自由時間"], text_font, INK, 32, COLUMN)
+    if meals:
+        draw.line((16, y + 6, COLUMN - 16, y + 6), fill="#E3C4A4", width=2)
+        draw.text((15, y + 17), "三餐", font=guide_font(18, True), fill=TERRACOTTA, anchor="lt")
+        y += 45
+        for label, lines in meals:
+            draw.text((15, y), label, font=guide_font(16, True), fill=INK, anchor="lt")
+            y = draw_lines(draw, 52, y, lines, body_font, MUTED, 24) + 7
+    return canvas
+
+
+def header(trip, start, end, width):
+    title = f"{trip['destination']} {trip['days']} 天旅遊行程"
+    title_font = guide_font(46 if len(title) < 24 else 36, True)
+    titles = wrap(title, title_font, width - (350 if width > 900 else 170))
+    title_step = title_font.size + 12
+    ribbon_height = title_step * len(titles) + 26
+    meta_font = guide_font(20)
+    dates = f"{start:%Y/%m/%d}" if start == end else f"{start:%Y/%m/%d} — {end:%Y/%m/%d}"
+    byline = wrap(f"{dates} · 從 {trip['origin']} 出發 · {trip['people']} 人", meta_font, width - 60)
+    height = 67 + ribbon_height + len(byline) * 28
+    canvas = Image.new("RGB", (width, height), PAPER)
+    draw = ImageDraw.Draw(canvas)
+    half = min((width - 90) // 2, max(205, int(max(title_font.getlength(line) for line in titles) / 2) + 30))
+    left, right, bottom = width // 2 - half, width // 2 + half, 18 + ribbon_height
+    for edge, direction in ((left, -1), (right, 1)):
+        draw.polygon([(edge, 32), (edge + 36 * direction, 32), (edge + 23 * direction, 52),
+                      (edge + 36 * direction, 72), (edge, 72)], fill="#F39669", outline=BORDER)
+    draw.rounded_rectangle((left, 18, right, bottom), radius=16, fill="#FFB18B", outline=BORDER, width=2)
+    text_centered(draw, 32, titles, title_font, INK, title_step, width)
+    text_centered(draw, bottom + 14, byline, meta_font, MUTED, 28, width)
+    for x, y, color in [(27, 32, "#D67350"), (46, 81, "#DFAB51"), (width - 37, 28, "#79A267"), (width - 30, 78, "#E39775")]:
+        draw.polygon([(x, y - 8), (x + 4, y - 3), (x + 9, y), (x + 4, y + 3),
+                      (x, y + 8), (x - 4, y + 3), (x - 9, y), (x - 4, y - 3)], fill=color)
+    if width > 900 and (luggage := sticker(11)):
+        luggage = ImageOps.contain(luggage, (104, 104))
+        canvas.paste(luggage, (width - 156, 15), luggage)
+        for index, color in enumerate(FILLS):
+            x = 32 + index * 25
+            draw.polygon([(x, 9 + index * 4), (x + 21, 13 + index * 4), (x + 7, 31 + index * 4)],
+                         fill=color, outline=BORDER)
+    return canvas
+
+
+def footer(trip, plan, photos_by_day, width):
+    summary = budget_summary(trip, plan)
+    currency = trip["currency"]
+    totals = f"{summary['low']:,.0f}" if summary["low"] == summary["high"] else f"{summary['low']:,.0f}–{summary['high']:,.0f}"
+    known_total = f"{currency} {totals}" if any(row[2] is not None for row in summary["rows"]) else "待確認"
+    regular = guide_font(16)
+    lines = wrap(f"全團預算 {currency} {trip['budget']:,.0f} · 已知與粗估 {known_total} · {summary['status']}", regular, width - 38)
+    if summary["pending"]:
+        lines.extend(wrap("待確認費用：" + "、".join(summary["pending"]), regular, width - 38))
+    used_art = illustrated_activity_names(trip, plan)
+    reminder = "時間為當地預計安排，營業時間、班次與費用請在出發前確認。"
+    if used_art:
+        reminder += " 地標插畫為示意。"
+    lines.extend(wrap(reminder, regular, width - 38))
+    for photos in photos_by_day.values():
+        for photo in photos:
+            lines.extend(wrap(f"{photo.name} · {photo.author or 'Wikimedia Commons'} · {photo.license} · "
+                              f"{unquote(photo.source.removeprefix('https://'))}", regular, width - 38))
+    panel = Image.new("RGB", (width, 24 + len(lines) * 25), PAPER)
+    draw = ImageDraw.Draw(panel)
+    draw.line((14, 0, width - 14, 0), fill="#D7AA7D", width=2)
+    draw_lines(draw, 19, 15, lines, regular, MUTED, 25)
+    return panel
+
+
+def render_travel_guide(trip, plan, photos_by_day=None):
+    photos_by_day = photos_by_day or {}
+    start = date.fromisoformat(trip["departure"])
+    end = start + timedelta(days=trip["days"] - 1)
+    cards = [day_card(trip, day, start, photos_by_day.get(day["day"], [])) for day in plan["days"]]
+    rows = [cards[index:index + 5] for index in range(0, len(cards), 5)]
+    row_heights = [max(card.height for card in row) for row in rows]
+    width = max(2, min(len(cards), 5)) * (COLUMN + GUTTER) - GUTTER
+    top, bottom = header(trip, start, end, width), footer(trip, plan, photos_by_day, width)
+    height = 2 * MARGIN + top.height + sum(row_heights) + GUTTER * len(rows) + bottom.height
+    poster = Image.new("RGB", (width + 2 * MARGIN, height), PAPER)
+    draw = ImageDraw.Draw(poster)
+    draw.rounded_rectangle((13, 13, poster.width - 14, poster.height - 14), radius=20, outline=BORDER, width=2)
+    poster.paste(top, (MARGIN, MARGIN))
+    y = MARGIN + top.height
+    for row, row_height in zip(rows, row_heights):
+        x = (poster.width - (len(row) * (COLUMN + GUTTER) - GUTTER)) // 2
+        for index, card in enumerate(row):
+            poster.paste(card, (x, y), card)
+            x += COLUMN + GUTTER
+            if index + 1 < len(row):
+                arrow(draw, x - GUTTER // 2, y + min(row_height // 2, 230), horizontal=True)
+        y += row_height + GUTTER
+    poster.paste(bottom, (MARGIN, y))
+    output = BytesIO()
+    poster.save(output, "PNG")
+    return output.getvalue()
