@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="description" content="依照日期、預算與偏好安排每日旅行，保留可查證的景點及費用來源。">
+<title>旅程簿｜AI 智慧旅遊行程規劃助手</title><link rel="stylesheet" href="./assets/style.css"></head>
+<body>
+<header><a class="brand" href="#top"><span class="brand-icon" aria-hidden="true">✦</span>旅程簿</a><button class="outline" id="sample" type="button">載入臺北範例</button></header>
+<main id="top">
+<section class="hero"><div><p class="kicker">AI 智慧旅遊行程規劃助手</p><h1>下一站，去哪裡？</h1><p class="lead">輸入日期、預算和偏好，規劃每天的旅行。景點與費用皆可追溯來源。</p></div></section>
+<div class="workspace">
+<section class="panel"><h2>旅遊需求</h2>
+<form id="trip">
+<div class="fields">
+<label>出發城市<input name="origin" required maxlength="80" placeholder="例如：高雄，臺灣"></label>
+<label>目的地城市<input name="destination" required maxlength="80" placeholder="例如：臺北，臺灣"></label>
+<label>出發日期<input name="start" type="date" required></label>
+<label>回程日期<input name="end" type="date" required></label>
+<label>旅遊人數<input name="people" type="number" value="2" min="1" max="99" required></label>
+<label>往返交通<select name="transport"><option>不限</option><option>飛機</option><option>高鐵或火車</option><option>客運</option><option>自駕</option></select></label>
+<label>出發機場代碼（選填）<input name="originAirport" maxlength="3" placeholder="例如 TPE"></label>
+<label>抵達機場代碼（選填）<input name="destinationAirport" maxlength="3" placeholder="例如 TYO"></label>
+<label>預算類型<select name="mode"><option value="group">全團預算</option><option value="person">每人預算</option></select></label>
+<label>幣別<select name="currency"><option>TWD</option><option>JPY</option><option>USD</option><option>EUR</option><option>KRW</option><option>HKD</option><option>GBP</option><option>SGD</option><option>THB</option><option>AUD</option><option>CAD</option><option>CNY</option><option>CHF</option><option>MYR</option><option>VND</option><option>NZD</option><option>INR</option></select></label>
+<label>金額<input name="budget" type="number" min="1" max="1000000000" step="any" placeholder="例如：12000" required></label>
+<label>旅遊步調<select name="pace"><option>適中</option><option>悠閒</option><option>緊湊</option></select></label>
+<label class="wide">偏好<textarea name="preferences" rows="2" maxlength="400" placeholder="例如：歷史建築、美食、少走路"></textarea></label>
+</div>
+<details id="settings"><summary>API 設定</summary><p class="muted">即時規劃使用 Groq。加入 SerpApi 金鑰可查指定日期的來回機票及住宿，Brave Search 可補充公開票價與網站。金鑰只暫存在本頁。執行即時查詢時，旅程簿的查詢服務會把金鑰轉送給對應的 API 供應商。臺北範例無須金鑰。</p>
+<label>Groq API 金鑰<input type="password" id="groq" autocomplete="off" placeholder="gsk_…"></label>
+<label>SerpApi 金鑰（自動查詢機票與住宿）<input type="password" id="serp" autocomplete="off"></label>
+<label>Brave Search API 金鑰（公開票價與其他網站）<input type="password" id="brave" autocomplete="off"></label></details>
+<button class="primary submit" type="submit">產生行程 <span aria-hidden="true">↗</span></button>
+<p id="status" role="status" class="status"></p>
+</form></section>
+<section class="panel results" aria-labelledby="result-heading"><h2 id="result-heading">每日行程</h2><div id="result"><div class="empty"><span aria-hidden="true">✧</span><h3>從你的目的地開始</h3><p>完成旅遊需求，或先試用臺北範例。</p></div></div>
+<form id="revise" hidden>
+<h3>修改行程</h3><div class="fields"><label>指定日期<select id="target-day"></select></label><label>指定時段<select id="target-slot"><option value="0">上午</option><option value="1">下午</option><option value="2">晚上</option></select></label></div>
+<label>想怎麼調整？<textarea id="revision" maxlength="500" rows="2" required placeholder="例如：這個時段改成休息"></textarea></label>
+<button class="outline" type="submit">預覽調整</button><p id="rev-status" role="status" class="status"></p></form>
+<div id="proposal" aria-live="polite" hidden></div></section>
+</div>
+</main><footer><a href="https://github.com/koyu-ch/itinerary">GitHub 專案</a></footer>
+<script src="./assets/opencc.js"></script><script type="module" src="./assets/app.js"></script></body></html>
