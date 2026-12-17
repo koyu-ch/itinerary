@@ -40,3 +40,11 @@ streamlit run app.py
 ## 費用怎麼算
 
 使用同一幣別的全團全程金額。機票或跨城交通、住宿、當地交通、餐飲、門票及其他適用費用各自列項。已知金額優先，粗估以區間顯示；待確認費用不納入合計，預算狀態反映資料是否完整。費用、營業時間及交通安排請在出發前向業者或景點確認。
+
+### Agoda 住宿查價
+
+在伺服器環境變數或 Streamlit Secrets 設定 `AGODA_LITE_URL`、`AGODA_SITE_ID`、`AGODA_API_KEY`。端點使用 Agoda 合作夥伴提供的 HTTPS 位址。憑證僅供伺服器使用。
+
+按「生成行程」時會一起查價，先以行程首日為入住、末日為退房，旅遊人數視為成人。當日往返行程略過住宿查價。內建常見城市的 Agoda 代碼，也可設定 `AGODA_CITY_IDS`，例如 `'{"首爾": 14690}'`。代碼可查閱 Agoda Partner Center 提供的飯店資料。
+
+API 查價成功時顯示每晚參考價與 Agoda 連結。未設定憑證、城市無對應代碼或 API 無法取價時，仍提供 Agoda 網站連結。確認稅費、房間數和全程總額後，再把金額填到「已知費用」的住宿欄。[Agoda Affiliate Lite 查價文件](https://partners.agoda.com/Content/Documents/AffiliateLiteApi/Affiliate_Lite_API_V2.0.pdf)
