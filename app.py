@@ -5,7 +5,6 @@ import streamlit as st
 
 from manual_edits import edit_itinerary
 from landmark_photos import find_landmark_photos
-from lodging_prices import LodgingPriceError, agoda_search_link, resolve_agoda_city, search_agoda_rates
 from sample_trip import indoor_example, kyoto_example
 from travel_guide import illustrated_activity_names, render_travel_guide
 from travel_planner import (
@@ -44,58 +43,6 @@ def money_range(low, high, currency):
     if low == high:
         return money(low, currency)
     return f"{money(low, currency)} ～ {money(high, currency)}"
-
-
-def lookup_lodging_prices(trip):
-    check_in = date.fromisoformat(trip["departure"])
-    check_out = check_in + timedelta(days=trip["days"] - 1)
-    if check_out == check_in:
-        return None
-
-    keys = ("AGODA_LITE_URL", "AGODA_SITE_ID", "AGODA_API_KEY", "AGODA_CITY_IDS")
-    settings = {key: os.environ.get(key, "").strip() for key in keys}
-    try:
-        settings.update({key: str(st.secrets.get(key, "")).strip() for key in keys if not settings[key]})
-    except st.errors.StreamlitSecretNotFoundError:
-        pass
-    destination, adults, currency = trip["destination"], trip["people"], trip["currency"]
-    city_id = resolve_agoda_city(destination, settings["AGODA_CITY_IDS"])
-    quote = {
-        "summary": f"{destination} · {check_in:%Y/%m/%d} 至 {check_out:%Y/%m/%d} · {adults} 位成人 · {currency}",
-        "url": agoda_search_link(destination, city_id, check_in, check_out, adults, currency),
-        "rates": [],
-    }
-    if not city_id:
-        quote["message"] = "請在 Agoda 搜尋頁確認目的地後查看房價。"
-    elif not all(settings[key] for key in keys[:3]):
-        quote["message"] = "網站尚未啟用 Agoda 即時報價。可開啟 Agoda 查看房價。"
-    elif check_in < date.today():
-        quote["message"] = "入住日期已過，請在 Agoda 更新日期。"
-    else:
-        try:
-            quote["rates"] = search_agoda_rates(
-                *(settings[key] for key in keys[:3]), city_id=city_id, check_in=check_in,
-                check_out=check_out, adults=adults, currency=currency,
-            )
-        except LodgingPriceError as error:
-            quote["message"] = str(error)
-        else:
-            if not quote["rates"]:
-                quote["message"] = "這次查詢沒有符合條件的房價。"
-    return quote
-
-
-def show_lodging_prices(quote):
-    st.subheader("Agoda 住宿參考價")
-    st.caption(quote["summary"])
-    if quote["rates"]:
-        st.dataframe(quote["rates"], hide_index=True, column_config={
-            "Agoda": st.column_config.LinkColumn("Agoda", display_text="查看報價"),
-        })
-        st.caption("每晚房價可能另加稅費。請在 Agoda 確認房間數與全團全程總額，再填入「已知費用」的住宿欄。")
-    else:
-        st.caption(quote["message"])
-    st.link_button("前往 Agoda 查看住宿價格", quote["url"])
 
 
 def manual_editor(result, version):
@@ -191,23 +138,17 @@ with st.form("trip"):
     generate = st.form_submit_button("生成行程", type="primary")
 
 if generate:
-    st.session_state.pop("agoda_lodging_result", None)
     try:
         trip = trip_request(origin, destination, departure, days, people, currency, budget,
                             preferences, pace, known_costs, must_visits=must_visits,
                             dietary_preferences=dietary_preferences, restrictions=restrictions,
                             companions=companions)
-        with st.spinner("正在查詢 Agoda 住宿參考價…"):
-            st.session_state.agoda_lodging_result = lookup_lodging_prices(trip)
         with st.spinner("正在安排旅遊行程…"):
             plan = plan_trip(api_key(), trip)
         st.session_state.result = {"trip": trip, "plan": plan, "changes": []}
         st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
     except (PlannerError, st.errors.StreamlitSecretNotFoundError) as error:
         st.error(str(error) if isinstance(error, PlannerError) else "網站尚未設定 Groq 憑證。")
-
-if st.session_state.get("agoda_lodging_result"):
-    show_lodging_prices(st.session_state.agoda_lodging_result)
 
 if "result" not in st.session_state and st.button("查看京都行程範例"):
     trip, plan = kyoto_example()
