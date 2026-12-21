@@ -10,6 +10,8 @@
 
 下午活動若預計在 17:00 結束，仍列為下午。離開時間超過 17:00 的下午活動會列到晚上，並保留原本的起訖時間。
 
+全程自由時間上限：1 至 3 天最多 1 個，4 天以上最多 2 個。空白時段及以自由時間為名的活動均計入上限，生成與修改行程時共同驗證。悠閒步調以低強度活動、較長停留和較短移動距離為主，每天最多三筆活動。
+
 手帳版插畫 `assets/landmark-stickers.png`、`assets/travel-stickers.png` 與 `assets/seoul-stickers.png` 使用內建 ImageGen 生成。生成提示詞如下。
 
 > Use case: illustration-story. Generate a reusable transparent atlas of six separate Seoul travel-journal landmark stickers matching the art style of the attached existing icon atlas only. Landscape 3:2 with 3 equal columns by 2 equal rows and generous clear margins per cell, no backgrounds, no overlaps, no text or labels. In reading order: upper left Gyeongbokgung in Seoul, a traditional Korean palace hall with sweeping gray tiled roof, red pillars, green dancheong and courtyard flagstones; upper middle Bukchon Hanok Village, a sloped alley between Korean gray-tile hanok houses; upper right N Seoul Tower on the wooded Namsan hill, slim white shaft and characteristic circular observation deck with antenna; lower left Myeongdong, lively shopping street with warm storefronts and compact street food stalls, signs without readable lettering; lower center Dongdaemun Design Plaza, recognizable futuristic rounded silvery building and its flowing panels; lower right Cheonggyecheon Stream in central Seoul, stone-lined pedestrian stream and small crossing beneath city buildings. Cute editorial hand-drawn pencil travel diary style, sepia outlines, warm cream highlights, terracotta red, sage green, sky blue, airy depth. Each location clearly identifiable. Exactly six illustrations, one per cell. No characters outside the scenes, no numbers, no watermarks, no lettered signage.

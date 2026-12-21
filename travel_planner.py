@@ -20,7 +20,7 @@ CATEGORIES = {
     "tickets": "門票與活動",
     "other": "其他（行李、保險等）",
 }
-PACE_LIMITS = {"悠閒": 2, "適中": 3, "緊湊": 5}
+PACE_LIMITS = {"悠閒": 3, "適中": 3, "緊湊": 5}
 LOCAL_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 
 
@@ -69,7 +69,11 @@ SYSTEM_PROMPT = """你是繁體中文旅遊規劃助手。輸入是使用者資�
 day 從 1 連續編號；同一天盡量集中在相近區域，首末日保留往返與入住所需時間。
 往返交通須符合地理條件；跨海航段與市區鐵路接駁分開寫，無法確認時只寫交通類型並註明待確認。
 每天三個時段的活動陣列長度相加，不得超過 daily_activity_limit；回傳前逐日計數。
-悠閒行程每天最多兩筆活動，至少讓一個時段留白；適中行程每個時段最多一筆。
+悠閒行程每天最多三筆活動，每時段至多一筆，選擇低強度活動、較長停留時間及較短移動距離；適中行程每個時段最多一筆。
+全程自由時間有嚴格上限：1 至 3 天全程最多 1 個，4 天以上全程最多 2 個（不是每天的上限）。
+上午、下午、晚上每個空陣列都算 1 個自由時間；活動名稱寫成「自由時間」「自由活動」等也算 1 個。
+其餘時段安排具體活動、景點或必要交通；悠閒行程可以安排明確地點的散步、咖啡店或休息活動。
+回傳前計算全程自由時間數量，確保符合上限；修改行程時也須計入所有保留日期及時段。
 未安排活動的時段回傳空陣列。餐飲、步行與轉乘可寫進活動說明，無須每件事都另列一筆。
 每項活動提供簡短名稱、預計抵達時間 arrival、預計離開時間 departure 及說明。
 每天都要有 meals，依序用 morning、afternoon、evening 表示三餐。每餐必填 time、food、location。
@@ -191,6 +195,26 @@ def normalize_plan_slots(plan):
     return {**plan, "days": days}
 
 
+def free_time_limit(days):
+    return 1 if days <= 3 else 2
+
+
+def free_time_periods(plan):
+    periods = []
+    for day in plan["days"]:
+        for slot, label in SLOTS.items():
+            activities = day[slot]
+            if not activities:
+                periods.append(f"第 {day['day']} 天{label}")
+                continue
+            for activity in activities:
+                name = activity.get("name", "")
+                if re.search(r"自由(?:時間|時段|活動|行動|安排|休息|探索|时间|时段|活动|行动)|"
+                             r"free\s*time|free\s*period|leisure\s*time", name, re.I):
+                    periods.append(f"第 {day['day']} 天{label}")
+    return periods
+
+
 def must_visit_coverage(trip, plan):
     def normalized(text):
         return "".join(
@@ -226,6 +250,13 @@ def validate_plan(plan, trip, trimmed=False):
         for position, slot in enumerate(SLOTS):
             day[slot] = day[slot][:keep[position]]
         trimmed = True
+    free_periods = free_time_periods(plan)
+    allowed = free_time_limit(trip["days"])
+    if len(free_periods) > allowed:
+        raise PlannerError(
+            f"全程最多只能有 {allowed} 個自由時間，目前有 {len(free_periods)} 個"
+            f"（{'、'.join(free_periods)}）。請為超出上限的時段安排具體活動或調整時間。"
+        )
     for day in days:
         activities = sorted((activity for slot in SLOTS for activity in day[slot]),
                             key=lambda item: item.get("arrival", ""))

@@ -15,6 +15,8 @@ from travel_planner import (
     PlannerError,
     activity_label,
     budget_summary,
+    free_time_limit,
+    free_time_periods,
     itinerary_changes,
     meal_label,
     must_visit_coverage,
@@ -119,6 +121,7 @@ with st.form("trip"):
     budget = col_budget.number_input("全團總預算", min_value=1, value=30000, step=1000)
     currency = col_currency.text_input("幣別", value="TWD", max_chars=3)
     pace = col_pace.selectbox("旅遊步調", list(PACE_LIMITS), index=1)
+    st.caption("自由時間上限為全程合計：1～3 天最多 1 個，4 天以上最多 2 個。")
     preferences = st.text_area("我的旅遊偏好", placeholder="例如：喜歡早起、逛在地市場和拍照", max_chars=1000)
     with st.expander("同行者、必訪與飲食（選填）"):
         must_visits = st.text_area("一定想去的地方或想做的事", placeholder="每行一項，例如：大阪城公園", max_chars=500)
@@ -157,6 +160,10 @@ if "result" not in st.session_state and st.button("查看京都行程範例"):
 if "result" in st.session_state:
     result = st.session_state.result
     trip, plan = result["trip"], result["plan"]
+    if trip["daily_activity_limit"] != PACE_LIMITS[trip["pace"]]:
+        trip = {**trip, "daily_activity_limit": PACE_LIMITS[trip["pace"]]}
+        result = {**result, "trip": trip}
+        st.session_state.result = result
     normalized = normalize_plan_slots(plan)
     if normalized != plan:
         plan = normalized
@@ -168,6 +175,11 @@ if "result" in st.session_state:
         st.info("目前顯示京都範例。要規劃自己的行程，請使用上方旅遊需求表單。")
     st.header(f"{trip['destination']} · {trip['days']} 天行程")
     st.caption(f"{trip['origin']} 出發 · 全團 {trip['people']} 人 · {trip['pace']}步調")
+    free_count = len(free_time_periods(plan))
+    free_limit = free_time_limit(trip["days"])
+    st.caption(f"全程自由時間 {free_count}／{free_limit} 個")
+    if free_count > free_limit:
+        st.warning("這份行程的自由時間超出目前規則，請重新生成或修改整趟行程。")
     preferences_used = {
         "我的偏好": trip.get("preferences"),
         "同行者的偏好": trip.get("companions"),
