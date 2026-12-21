@@ -250,14 +250,14 @@ if "result" in st.session_state:
                 photos = find_landmark_photos(trip, plan, skip_names=illustrated)
                 guide_bytes = render_travel_guide(trip, plan, photos)
             st.session_state.travel_guide = {
-                "version": version, "image": guide_bytes, "layout": "journal", "illustrated": bool(illustrated),
+                "version": version, "image": guide_bytes, "layout": "journal-auto-images", "illustrated": bool(illustrated),
                 "sources": list(dict.fromkeys((photo.name, photo.source) for day in photos.values() for photo in day)),
             }
         except OSError as error:
             st.error(f"無法生成旅遊指南。{error}")
     if "travel_guide" in st.session_state:
         guide = st.session_state.travel_guide
-        if guide["version"] == version and guide.get("layout") == "journal":
+        if guide["version"] == version and guide.get("layout") == "journal-auto-images":
             st.download_button("下載旅遊指南 PNG", data=guide["image"], mime="image/png",
                                file_name=f"旅遊指南_{trip['departure']}.png", on_click="ignore")
             with st.expander("預覽旅遊指南", expanded=True):
@@ -266,10 +266,9 @@ if "result" in st.session_state:
                 st.caption("景點照片來源")
                 for name, url in guide["sources"]:
                     st.link_button(f"{name} · Wikimedia Commons", url)
-            elif not guide["illustrated"]:
-                st.caption("這份行程暫時找不到可搭配的景點圖。")
-        elif guide["version"] != version:
-            st.caption("行程已修改。確認後可重新生成旅遊指南。")
+            st.caption("缺少相符景點照片時，指南會標示活動示意圖或地區參考照。")
+        else:
+            st.caption("請重新生成旅遊指南，以套用目前的行程與配圖功能。")
 
     st.subheader("修改行程")
     if result["changes"]:

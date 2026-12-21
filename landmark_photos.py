@@ -2,10 +2,12 @@ import json
 import os
 import re
 import subprocess
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from html import unescape
+from itertools import zip_longest
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
@@ -35,6 +37,7 @@ class LandmarkPhoto:
     license: str
     source: str
     activity: str = ""
+    region: bool = False
 
 
 def activity_titles(name, image_title="", detail=""):
@@ -59,6 +62,18 @@ def activity_titles(name, image_title="", detail=""):
     return list(dict.fromkeys(titles))
 
 
+def wiki_language(title):
+    for pattern, language in (
+        (r"[\uac00-\ud7a3]", "ko"), (r"[\u3040-\u30ff]", "ja"),
+        (r"[\u3400-\u9fff]", "zh"), (r"[\u0e00-\u0e7f]", "th"),
+        (r"[\u0400-\u04ff]", "ru"), (r"[\u0600-\u06ff]", "ar"),
+        (r"[\u0900-\u097f]", "hi"),
+    ):
+        if re.search(pattern, title):
+            return language
+    return "en"
+
+
 def local_photo(name, location):
     for aliases, title, filename, author, source in LOCAL_PHOTOS:
         if title == "清水寺" and not re.search(r"京都|kyoto|東山", location, re.I):
@@ -72,10 +87,11 @@ def local_photo(name, location):
 
 def fetch(url, limit):
     contact = os.environ.get("WIKIMEDIA_CONTACT", "").strip()
-    user_agent = f"AITravelGuide/1.0 ({contact or 'school itinerary photo export'})"
+    user_agent = f"AITravelGuide/1.1 ({contact or 'https://github.com/koyu-ch/itinerary'})"
     try:
         completed = subprocess.run(
-            ["curl", "--fail", "--silent", "--max-time", "6", "--max-filesize", str(limit),
+            ["curl", "--fail", "--silent", "--location", "--max-redirs", "2", "--proto-redir", "=https",
+             "--max-time", "6", "--max-filesize", str(limit),
              "--user-agent", user_agent, "--", url],
             capture_output=True, check=True, timeout=8,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
@@ -118,6 +134,45 @@ def wikipedia_images(language, titles):
         if resolved in pages:
             matches[title] = pages[resolved]
     return matches
+
+
+def compact_text(value):
+    value = unescape(re.sub(r"<[^>]*>", " ", value))
+    return "".join(char for char in unicodedata.normalize("NFKD", value.casefold()) if char.isalnum())
+
+
+def commons_search_photo(title, city):
+    """Find a named landmark in context when its encyclopedia page has no usable image."""
+    target = compact_text(title)
+    if len(target) < 2 or not city:
+        return None
+    # Quoted search phrases prevent broad matches to unrelated file descriptions.
+    title = title.replace('"', " ").strip()
+    city = city.replace('"', " ").strip()
+    try:
+        query = api_query(
+            COMMONS, generator="search", gsrnamespace=6, gsrlimit=6,
+            gsrsearch=f'"{title}" "{city}" filetype:bitmap',
+            prop="imageinfo", iiprop="url|extmetadata|mime", iiurlwidth=640,
+            iiextmetadatafilter="Artist|LicenseShortName|LicenseUrl|ImageDescription",
+        )
+    except (OSError, ValueError):
+        return None
+    pages = sorted(query.get("pages", []), key=lambda page: page.get("index", 999))
+    for page in pages:
+        filename = page.get("title", "")
+        if not filename.lower().endswith((".jpg", ".jpeg", ".png", ".webp")) or not page.get("imageinfo"):
+            continue
+        if re.search(r"\b(map|flag|logo|diagram|floor plan|coat of arms)\b", filename, re.I):
+            continue
+        image_info = page["imageinfo"][0]
+        description = image_info.get("extmetadata", {}).get("ImageDescription", {}).get("value", "")
+        if target not in compact_text(filename + " " + description):
+            continue
+        photo = wikimedia_photo((page["pageid"], image_info))
+        if photo:
+            return replace(photo, name=title)
+    return None
 
 
 def commons_info(files):
@@ -179,14 +234,9 @@ def find_landmark_photos(trip, plan, skip_names=()):
     local = {(day, item["name"]): local_photo(item["name"], f"{trip['destination']} {area}")
              for day, item, area in activities}
     titles = sorted({title for key in names if not local[key] for title in names[key]})
-    by_language = {"zh": [], "en": [], "ko": []}
+    by_language = {}
     for title in titles:
-        if re.search(r"[\uac00-\ud7a3]", title):
-            by_language["ko"].append(title)
-        elif re.search(r"[\u3400-\u9fff]", title):
-            by_language["zh"].append(title)
-        else:
-            by_language["en"].append(title)
+        by_language.setdefault(wiki_language(title), []).append(title)
     images = {}
     for language, query_titles in by_language.items():
         for start in range(0, len(query_titles), 25):
@@ -204,6 +254,8 @@ def find_landmark_photos(trip, plan, skip_names=()):
         fetched = dict(zip(selected_files, pool.map(wikimedia_photo, (info[file] for file in selected_files))))
 
     by_day = {}
+    unresolved = {}
+    day_cities = {day["day"]: day.get("image_city") or day["area"] or trip["destination"] for day in plan["days"]}
     for day, item, _ in activities:
         name = item["name"]
         key = (day, name)
@@ -217,4 +269,37 @@ def find_landmark_photos(trip, plan, skip_names=()):
                     break
         if photo:
             by_day.setdefault(day, []).append(replace(photo, activity=name))
+        else:
+            hint = item.get("image_title", "").strip()
+            if not hint and names[key]:
+                hint = names[key][0]
+                if re.search(r"自由|入住|退房|回程|休息|早餐|午餐|晚餐|飛往|返回|回到|市區|購物|free time|check.?in|check.?out", hint, re.I):
+                    hint = ""
+            if hint:
+                unresolved[key] = (hint, day_cities[day])
+
+    # Search missing named places with their city context, covering each day before extra activities.
+    daily_searches = [[key for key in unresolved if key[0] == day["day"]] for day in plan["days"]]
+    pending = [key for round_of_searches in zip_longest(*daily_searches)
+               for key in round_of_searches if key is not None]
+    searches = list(dict.fromkeys(unresolved[key] for key in pending))[:24]
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        discovered = dict(zip(searches, pool.map(lambda query: commons_search_photo(*query), searches)))
+    for key, query in unresolved.items():
+        if photo := discovered.get(query):
+            by_day.setdefault(key[0], []).append(replace(photo, activity=key[1]))
+
+    # An explicitly labeled city/area image gives context when the day has no named-place photo.
+    for day in plan["days"]:
+        number = day["day"]
+        if by_day.get(number) or any(item["name"] in skip_names for slot in SLOTS for item in day[slot]):
+            continue
+        for region in dict.fromkeys((day_cities[number], day["area"], trip["destination"])):
+            if not region:
+                continue
+            match = wikipedia_images(wiki_language(region), [region]).get(region)
+            if match and (entry := commons_info([match]).get(match)):
+                if photo := wikimedia_photo(entry):
+                    by_day.setdefault(number, []).append(replace(photo, name=region, region=True))
+                    break
     return by_day

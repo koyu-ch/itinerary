@@ -72,6 +72,7 @@ ATLAS = Path(__file__).with_name("assets") / "landmark-stickers.png"
 TRAVEL_ATLAS = ATLAS.with_name("travel-stickers.png")
 SEOUL_ATLAS = ATLAS.with_name("seoul-stickers.png")
 SYDNEY_ATLAS = ATLAS.with_name("sydney-stickers.png")
+ACTIVITY_ATLAS = ATLAS.with_name("activity-stickers.png")
 LANDMARKS = (
     ("東京鐵塔", "东京铁塔", "東京タワー", "tokyo tower"),
     ("淺草寺", "浅草寺", "淺草觀音寺", "雷門", "senso-ji", "sensō-ji", "kaminarimon"),
@@ -79,12 +80,13 @@ LANDMARKS = (
     ("澀谷十字路口", "涩谷十字路口", "涉谷十字路口", "忠犬八公", "八公銅像", "shibuya crossing"),
     ("清水寺", "kiyomizu-dera", "kiyomizudera"),
     ("大阪城", "osaka castle"),
-    ("機場", "机场", "空港", "airport"),
+    ("機場", "机场", "空港", "airport", "搭機", "搭机", "飛往", "飞往", "飛返", "班機", "航班"),
     ("銀座", "ginza"),
     ("仲見世通", "仲見世商店街", "nakamise"),
     ("隅田川", "sumida river"),
     ("芝公園", "shiba park"),
-    ("辦理入住", "办理入住", "飯店入住", "酒店入住", "寄放行李", "check-in", "check in"),
+    ("辦理入住", "办理入住", "飯店入住", "酒店入住", "寄放行李", "退房",
+     "check-in", "check in", "check-out", "check out"),
     ("景福宮", "景福宫", "gyeongbokgung", "경복궁"),
     ("北村韓屋", "北村韩屋", "bukchon", "북촌한옥마을", "북촌"),
     ("南山塔", "南山首爾塔", "南山首尔塔", "首爾塔", "首尔塔", "n seoul tower", "namsan tower", "n서울타워", "남산서울타워"),
@@ -128,7 +130,7 @@ def illustrated_activity_names(trip, plan):
     return {
         item["name"] for day in plan["days"] for slot in SLOTS for item in day[slot]
         if landmark_index(item["name"], f"{trip['destination']} {day['area']}",
-                          item.get("detail", ""), item.get("image_title", "")) is not None
+                          item.get("detail", ""), item.get("image_title", "")) not in (None, 6, 11)
     }
 
 
@@ -150,6 +152,38 @@ def sticker(index):
         cell = sheet.crop(bounds).convert("RGBA")
     bounds = cell.getchannel("A").getbbox()
     return ImageOps.contain(cell.crop(bounds), (COLUMN - 28, 140)) if bounds else None
+
+
+ACTIVITY_TYPES = (
+    (r"博物館|博物馆|美術館|美术馆|展覽|展览|藝廊|艺术|寺|廟|教堂|宮殿|古蹟|城堡|museum|gallery|temple|church|palace|castle|cathedral", 0),
+    (r"公園|公园|山|森林|花園|花园|動物園|动物园|徒步|步道|park|mountain|garden|hike|trail|nature|hill|zoo", 1),
+    (r"海灘|海滩|海邊|海边|海港|港口|湖|瀑布|船遊|遊船|河畔|beach|ocean|lake|ferry|harbou?r|coast|river|waterfront|bridge", 2),
+    (r"購物|购物|商場|商场|市場|市场|夜市|逛街|百貨|百货|shopping|market|mall", 3),
+    (r"咖啡|美食|早餐|午餐|晚餐|餐廳|餐厅|餐飲|cafe|coffee|food|restaurant|meal", 4),
+    (r"車站|车站|搭乘|搭車|搭车|地鐵|地铁|火車|火车|巴士|高鐵|高铁|前往|返回|回到|train|bus|station|transit", 5),
+    (r"自由|休息|休閒|休闲|放鬆|放松|free time|relax|leisure", 6),
+)
+
+
+@lru_cache(maxsize=8)
+def activity_sticker(index):
+    if not ACTIVITY_ATLAS.is_file():
+        return sticker(11)
+    with Image.open(ACTIVITY_ATLAS) as sheet:
+        # The generated stickers are separated by wide horizontal gaps.
+        columns = (0, 393, 764, 1124, 1536) if index < 4 else (0, 382, 750, 1118, 1536)
+        row = (0, 512) if index < 4 else (512, 1024)
+        crop = sheet.crop((columns[index % 4], row[0], columns[index % 4 + 1], row[1])).convert("RGBA")
+    bounds = crop.getchannel("A").getbbox()
+    return ImageOps.contain(crop.crop(bounds), (COLUMN - 48, 110)) if bounds else sticker(11)
+
+
+def generic_activity_art(item):
+    for text in (item["name"], item.get("detail", "")):
+        for pattern, index in ACTIVITY_TYPES:
+            if re.search(pattern, text, re.I):
+                return activity_sticker(index)
+    return activity_sticker(7)
 
 
 def text_centered(draw, y, lines, font, color, step, width):
@@ -185,18 +219,32 @@ def day_card(trip, day, start, photos):
     text_font, body_font, tiny_font = guide_font(22, True), guide_font(17), guide_font(14)
     text_width = COLUMN - 30
     location = f"{trip['destination']} {day['area']}"
-    photos_by_activity = {photo.activity or photo.name: photo for photo in photos}
+    photos_by_activity = {photo.activity or photo.name: photo for photo in photos if not photo.region}
+    region_photo = next((photo for photo in photos if photo.region), None)
+    region_art = small_photo(region_photo)
+    region_label = wrap(f"地區參考照｜{region_photo.name}", body_font, text_width) if region_art else []
+    region_credit = wrap(f"{region_photo.author or region_photo.name} · {region_photo.license}", tiny_font, text_width) if region_art else []
     steps = []
     for period in SLOTS:
         for item in day[period]:
             index = landmark_index(item["name"], location, item.get("detail", ""), item.get("image_title", ""))
-            artwork = sticker(index) if index is not None else None
+            artwork = sticker(index) if index not in (None, 6, 11) else None
             photo = photos_by_activity.get(item["name"]) if artwork is None else None
-            artwork = artwork if artwork is not None else small_photo(photo)
+            photo_art = small_photo(photo)
+            if artwork is None:
+                artwork = photo_art
+            generic = artwork is None
+            if generic:
+                artwork = sticker(index) if index in (6, 11) else generic_activity_art(item)
             caption = wrap(item["name"], text_font, text_width)
             detail = wrap(item.get("detail", ""), body_font, text_width)
             time = f"{item['arrival']}–{item['departure']}" if item.get("arrival") and item.get("departure") else SLOTS[period]
-            credit = wrap(f"{photo.author or photo.name} · {photo.license}", tiny_font, text_width) if photo and artwork else []
+            if generic:
+                credit = ["活動示意圖"]
+            elif photo and photo_art is not None:
+                credit = wrap(f"{photo.author or photo.name} · {photo.license}", tiny_font, text_width)
+            else:
+                credit = []
             steps.append((artwork, caption, time, detail, credit))
     meals = [
         (label, wrap(meal_label(day["meals"][slot]), body_font, text_width - 32))
@@ -204,6 +252,8 @@ def day_card(trip, day, start, photos):
     ]
     area = wrap(day["area"], body_font, text_width)
     header_end = 87 + len(area) * 24
+    if region_art:
+        header_end += region_art.height + 14 + len(region_label) * 24 + len(region_credit) * 19
     step_height = sum((art.height + 10 if art else 0) + len(caption) * 28 + 22
                       + len(detail) * 24 + len(credit) * 19 + 10
                       for art, caption, _, detail, credit in steps)
@@ -219,6 +269,12 @@ def day_card(trip, day, start, photos):
     formatted_date = start + timedelta(days=day["day"] - 1)
     draw.text((COLUMN // 2, 62), f"{formatted_date:%m/%d}", font=guide_font(17, True), fill=TERRACOTTA, anchor="mt")
     text_centered(draw, 85, area, body_font, MUTED, 24, COLUMN)
+    if region_art:
+        region_y = 87 + len(area) * 24
+        canvas.paste(region_art, ((COLUMN - region_art.width) // 2, region_y))
+        region_y += region_art.height + 6
+        region_y = text_centered(draw, region_y, region_label, body_font, INK, 24, COLUMN)
+        text_centered(draw, region_y, region_credit, tiny_font, MUTED, 19, COLUMN)
     y = header_end
     for step_index, (artwork, caption, time, detail, credit) in enumerate(steps):
         if step_index:
@@ -289,10 +345,7 @@ def footer(trip, plan, photos_by_day, width):
     lines = wrap(f"全團預算 {currency} {trip['budget']:,.0f} · 已知與粗估 {known_total} · {summary['status']}", regular, width - 38)
     if summary["pending"]:
         lines.extend(wrap("待確認費用：" + "、".join(summary["pending"]), regular, width - 38))
-    used_art = illustrated_activity_names(trip, plan)
-    reminder = "時間為當地預計安排，營業時間、班次與費用請在出發前確認。"
-    if used_art:
-        reminder += " 地標插畫為示意。"
+    reminder = "時間為當地預計安排，營業時間、班次與費用請在出發前確認。地標與活動插畫為示意，地區參考照已標示。"
     lines.extend(wrap(reminder, regular, width - 38))
     credited = set()
     for photos in photos_by_day.values():
