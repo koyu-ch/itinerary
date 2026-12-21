@@ -9,7 +9,7 @@ from functools import lru_cache
 from html import unescape
 from itertools import zip_longest
 from pathlib import Path
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urlsplit
 
 from travel_planner import SLOTS
 
@@ -157,7 +157,7 @@ def commons_search_photo(title, city):
             iiextmetadatafilter="Artist|LicenseShortName|LicenseUrl|ImageDescription",
         )
     except (OSError, ValueError):
-        return None
+        query = {}
     pages = sorted(query.get("pages", []), key=lambda page: page.get("index", 999))
     for page in pages:
         filename = page.get("title", "")
@@ -172,6 +172,31 @@ def commons_search_photo(title, city):
         photo = wikimedia_photo((page["pageid"], image_info))
         if photo:
             return replace(photo, name=title)
+    # Commons categories provide alternative photos even when the main article image
+    # has a license outside the ones the guide can display.
+    category_names = (f"{title} ({city})", title) if city.casefold() not in title.casefold() else (title,)
+    for category in category_names:
+        try:
+            members = api_query(
+                COMMONS, list="categorymembers", cmtitle=f"Category:{category}",
+                cmtype="file", cmlimit=16,
+            ).get("categorymembers", [])
+        except (OSError, ValueError):
+            continue
+        files = [member["title"].removeprefix("File:") for member in members
+                 if member.get("title", "").lower().endswith((".jpg", ".jpeg"))]
+        if not files:
+            continue
+        info = commons_info(files)
+        for filename in files:
+            if filename not in info:
+                continue
+            entry = info[filename]
+            description = entry[1].get("extmetadata", {}).get("ImageDescription", {}).get("value", "")
+            if category == title and compact_text(city) not in compact_text(title + " " + filename + " " + description):
+                continue
+            if photo := wikimedia_photo(entry):
+                return replace(photo, name=title)
     return None
 
 
@@ -182,7 +207,7 @@ def commons_info(files):
         query = api_query(
             COMMONS, titles="|".join(f"File:{filename}" for filename in files),
             prop="imageinfo", iiprop="url|extmetadata|mime", iiurlwidth=960, redirects=1,
-            iiextmetadatafilter="Artist|LicenseShortName|LicenseUrl",
+            iiextmetadatafilter="Artist|LicenseShortName|LicenseUrl|ImageDescription",
         )
     except (OSError, ValueError):
         return {}
@@ -199,7 +224,8 @@ def commons_info(files):
 @lru_cache(maxsize=32)
 def image_bytes(url):
     parts = urlsplit(url)
-    if parts.scheme != "https" or parts.netloc != "upload.wikimedia.org" or not parts.path.startswith("/wikipedia/commons/"):
+    if (parts.scheme != "https" or parts.netloc not in ("upload.wikimedia.org", "thumb.wikimedia.org")
+            or not parts.path.startswith("/wikipedia/commons/")):
         return b""
     data = fetch(url, MAX_PHOTO_BYTES)
     return data if data.startswith((b"\xff\xd8", b"\x89PNG")) or data[8:12] == b"WEBP" else b""
@@ -207,10 +233,13 @@ def image_bytes(url):
 
 def wikimedia_photo(entry):
     page_id, info = entry
+    filename = unquote(urlsplit(info.get("url", "")).path.rsplit("/", 1)[-1]).replace("_", " ")
+    if re.search(r"\b(map|flag|logo|diagram|floor plan|illustration|abstract|coat of arms|icon|poster|postcard|painting|engraving)\b", filename, re.I):
+        return None
     metadata = info.get("extmetadata", {})
     license_name = metadata.get("LicenseShortName", {}).get("value", "")
     author = " ".join(unescape(re.sub(r"<[^>]*>", " ", metadata.get("Artist", {}).get("value", ""))).split())
-    if not re.fullmatch(r"(?:CC BY(?:-SA)? [234]\.\d|CC0(?: 1\.0)?|Public domain)", license_name, re.I):
+    if not re.fullmatch(r"(?:CC BY(?:-SA)? [1234]\.\d|CC0(?: 1\.0)?|Public domain)", license_name, re.I):
         return None
     if license_name.upper().startswith("CC BY") and not author:
         return None
@@ -228,7 +257,8 @@ def wikimedia_photo(entry):
 
 def find_landmark_photos(trip, plan, skip_names=()):
     activities = [(day["day"], activity, day["area"]) for day in plan["days"]
-                  for slot in SLOTS for activity in day[slot] if activity["name"] not in skip_names]
+                  for slot in SLOTS for activity in day[slot] if activity["name"] not in skip_names
+                  and not re.match(r"\s*(自由時間|自由活动|自由活動|自由时间|free time)", activity["name"], re.I)]
     names = {(day, item["name"]): activity_titles(item["name"], item.get("image_title", ""), item.get("detail", ""))
              for day, item, _ in activities}
     local = {(day, item["name"]): local_photo(item["name"], f"{trip['destination']} {area}")

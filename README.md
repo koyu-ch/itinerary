@@ -12,7 +12,7 @@
 
 全程自由時間上限：1 至 3 天最多 1 個，4 天以上最多 2 個。空白時段及以自由時間為名的活動均計入上限，生成與修改行程時共同驗證。悠閒步調以低強度活動、較長停留和較短移動距離為主，每天最多三筆活動。
 
-旅行指南會使用活動的景點正式名稱（image_title）、每天的英文城市名稱（image_city）、活動名稱與必要的地點說明查找圖片。系統先找維基百科條目上的授權圖片，再使用景點與城市名稱搜尋 Wikimedia Commons。缺少相符的景點圖片時，改用有明確「活動示意圖」標籤的類型插畫；若一整天都缺少特定景點圖，可再加入有標示的地區參考照。
+旅行指南會使用活動的景點正式名稱（image_title）、每天的英文城市名稱（image_city）、活動名稱與必要的地點說明查找圖片。系統先找維基百科條目上的授權圖片，再使用景點與城市名稱搜尋 Wikimedia Commons 的圖片與景點分類。缺少相符的景點圖片時，改用有明確「活動示意圖」標籤的類型插畫；若一整天都缺少特定景點圖，可再加入有標示的地區參考照。
 
 手帳版插畫 `assets/landmark-stickers.png`、`assets/travel-stickers.png`、`assets/seoul-stickers.png`、`assets/sydney-stickers.png` 與 `assets/activity-stickers.png` 使用內建 ImageGen 生成。生成提示詞如下。
 
