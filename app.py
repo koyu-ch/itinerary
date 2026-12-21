@@ -1,11 +1,13 @@
 import os
+import json
+from copy import deepcopy
 from datetime import date, timedelta
 
 import streamlit as st
 
 from manual_edits import edit_itinerary
 from landmark_photos import find_landmark_photos
-from sample_trip import indoor_example, kyoto_example
+from sample_trip import indoor_example, kyoto_example, sydney_reference
 from travel_guide import illustrated_activity_names, render_travel_guide
 from travel_planner import (
     CATEGORIES,
@@ -22,6 +24,7 @@ from travel_planner import (
     must_visit_coverage,
     normalize_plan_slots,
     plan_trip,
+    traditional_plan_text,
     trip_request,
 )
 
@@ -45,6 +48,47 @@ def money_range(low, high, currency):
     if low == high:
         return money(low, currency)
     return f"{money(low, currency)} ～ {money(high, currency)}"
+
+
+def trip_key(trip):
+    return json.dumps(trip, sort_keys=True, ensure_ascii=False)
+
+
+@st.cache_data(ttl=86400, max_entries=64, show_spinner=False)
+def initial_plan(api_token, trip):
+    return plan_trip(api_token, trip)
+
+
+def remember_result(result):
+    st.session_state.result = result
+    if not result.get("sample"):
+        saved = st.session_state.setdefault("saved_itineraries", {})
+        saved[trip_key(result["trip"])] = deepcopy(result)
+
+
+def restore_sydney():
+    active = st.session_state.get("result", {}).get("trip")
+    if (active and active["destination"].casefold() in ("雪梨", "悉尼", "sydney")
+            and active["origin"].casefold() in ("台北", "臺北", "taipei")
+            and active["departure"] == "2027-01-20" and active["days"] == 4
+            and active["people"] == 2 and active["pace"] == "適中"):
+        trip, plan = sydney_reference({**active, "destination": "雪梨"})
+    else:
+        trip, plan = sydney_reference()
+    fields = {
+        "origin": trip["origin"], "destination": trip["destination"],
+        "departure": date.fromisoformat(trip["departure"]), "days": trip["days"],
+        "people": trip["people"], "budget": trip["budget"], "currency": trip["currency"],
+        "pace": trip["pace"], "preferences": trip["preferences"],
+        "must_visits": "\n".join(trip["must_visits"]), "restrictions": trip["restrictions"],
+        "dietary_preferences": trip["dietary_preferences"], "companions": trip["companions"],
+    }
+    for key, value in fields.items():
+        st.session_state[f"trip_{key}"] = value
+    for category in CATEGORIES:
+        st.session_state[f"cost_{category}"] = trip["known_costs"].get(category)
+    remember_result({"trip": trip, "plan": plan, "changes": [], "language": "zh-Hant"})
+    st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
 
 
 def manual_editor(result, version):
@@ -101,33 +145,44 @@ def manual_editor(result, version):
             changes = itinerary_changes(plan, updated)
             if budget_summary(trip, plan) != budget_summary(trip, updated):
                 changes.append("受影響的估算費用已標為待確認。")
-            st.session_state.result = {
+            remember_result({
                 **result, "plan": updated, "changes": changes or ["行程沒有新變更。"],
-            }
+            })
             st.session_state.revision_version = version + 1
             st.rerun()
 
 
+if st.query_params.get("itinerary") == "sydney-2027-01-20" and "result" not in st.session_state:
+    restore_sydney()
+
+defaults = {
+    "origin": "", "destination": "", "departure": date.today() + timedelta(days=30),
+    "days": 3, "people": 2, "budget": 30000, "currency": "TWD", "pace": "適中",
+    "preferences": "", "must_visits": "", "restrictions": "", "dietary_preferences": "", "companions": "",
+}
+for key, value in defaults.items():
+    st.session_state.setdefault(f"trip_{key}", value)
+
 with st.form("trip"):
     st.header("旅遊需求")
     left, right = st.columns(2)
-    origin = left.text_input("出發地", placeholder="例如：台北", max_chars=80)
-    destination = right.text_input("目的地", placeholder="例如：京都、大阪", max_chars=120)
+    origin = left.text_input("出發地", value=None, placeholder="例如：台北", max_chars=80, key="trip_origin")
+    destination = right.text_input("目的地", value=None, placeholder="例如：京都、大阪", max_chars=120, key="trip_destination")
     col_date, col_days, col_people = st.columns(3)
-    departure = col_date.date_input("出發日期", value=date.today() + timedelta(days=30))
-    days = col_days.number_input("天數", min_value=1, max_value=10, value=3)
-    people = col_people.number_input("人數", min_value=1, max_value=30, value=2)
+    departure = col_date.date_input("出發日期", value=None, key="trip_departure")
+    days = col_days.number_input("天數", min_value=1, max_value=10, value=None, key="trip_days")
+    people = col_people.number_input("人數", min_value=1, max_value=30, value=None, key="trip_people")
     col_budget, col_currency, col_pace = st.columns(3)
-    budget = col_budget.number_input("全團總預算", min_value=1, value=30000, step=1000)
-    currency = col_currency.text_input("幣別", value="TWD", max_chars=3)
-    pace = col_pace.selectbox("旅遊步調", list(PACE_LIMITS), index=1)
+    budget = col_budget.number_input("全團總預算", min_value=1, value=None, step=1000, key="trip_budget")
+    currency = col_currency.text_input("幣別", value=None, max_chars=3, key="trip_currency")
+    pace = col_pace.selectbox("旅遊步調", list(PACE_LIMITS), index=None, key="trip_pace")
     st.caption("自由時間上限為全程合計：1～3 天最多 1 個，4 天以上最多 2 個。")
-    preferences = st.text_area("我的旅遊偏好", placeholder="例如：喜歡早起、逛在地市場和拍照", max_chars=1000)
+    preferences = st.text_area("我的旅遊偏好", value=None, placeholder="例如：喜歡早起、逛在地市場和拍照", max_chars=1000, key="trip_preferences")
     with st.expander("同行者、必訪與飲食（選填）"):
-        must_visits = st.text_area("一定想去的地方或想做的事", placeholder="每行一項，例如：大阪城公園", max_chars=500)
-        restrictions = st.text_input("想避開的安排", placeholder="例如：少爬坡、避免換飯店、晚上九點前回住宿", max_chars=500)
-        dietary_preferences = st.text_input("飲食偏好或限制", placeholder="例如：想吃拉麵、其中一人吃素", max_chars=500)
-        companions = st.text_area("同行者的偏好", placeholder="例如：家人想逛博物館，朋友想試在地甜點", max_chars=1000)
+        must_visits = st.text_area("一定想去的地方或想做的事", value=None, placeholder="每行一項，例如：大阪城公園", max_chars=500, key="trip_must_visits")
+        restrictions = st.text_input("想避開的安排", value=None, placeholder="例如：少爬坡、避免換飯店、晚上九點前回住宿", max_chars=500, key="trip_restrictions")
+        dietary_preferences = st.text_input("飲食偏好或限制", value=None, placeholder="例如：想吃拉麵、其中一人吃素", max_chars=500, key="trip_dietary_preferences")
+        companions = st.text_area("同行者的偏好", value=None, placeholder="例如：家人想逛博物館，朋友想試在地甜點", max_chars=1000, key="trip_companions")
     known_costs = {}
     with st.expander("已知費用（選填）"):
         st.caption("使用同一幣別填寫全團、全程的分類金額。可留空，已知免費可填 0。")
@@ -142,16 +197,35 @@ with st.form("trip"):
 
 if generate:
     try:
-        trip = trip_request(origin, destination, departure, days, people, currency, budget,
-                            preferences, pace, known_costs, must_visits=must_visits,
-                            dietary_preferences=dietary_preferences, restrictions=restrictions,
-                            companions=companions)
-        with st.spinner("正在安排旅遊行程…"):
-            plan = plan_trip(api_key(), trip)
-        st.session_state.result = {"trip": trip, "plan": plan, "changes": []}
-        st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
+        if days is None or people is None or budget is None:
+            raise PlannerError("請填寫天數、人數與全團總預算。")
+        trip = trip_request(origin or "", destination or "", departure, days, people, currency or "", budget,
+                            preferences or "", pace, known_costs, must_visits=must_visits or "",
+                            dietary_preferences=dietary_preferences or "", restrictions=restrictions or "",
+                            companions=companions or "")
+        current = st.session_state.get("result")
+        saved = st.session_state.get("saved_itineraries", {}).get(trip_key(trip))
+        if current and not current.get("sample") and current["trip"] == trip:
+            saved = current
+        if saved and saved.get("language") != "zh-Hant":
+            try:
+                saved = {**saved, "plan": traditional_plan_text(saved["plan"]), "language": "zh-Hant"}
+            except PlannerError:
+                saved = None
+        if saved:
+            if saved != current:
+                remember_result(saved)
+                st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
+            st.info("旅遊需求相同，已保留原有行程。可使用下方功能修改活動。")
+        else:
+            with st.spinner("正在安排旅遊行程…"):
+                plan = initial_plan(api_key(), trip)
+            remember_result({"trip": trip, "plan": plan, "changes": [], "language": "zh-Hant"})
+            st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
     except (PlannerError, st.errors.StreamlitSecretNotFoundError) as error:
         st.error(str(error) if isinstance(error, PlannerError) else "網站尚未設定 Groq 憑證。")
+
+st.button("載入 1/20 雪梨四天行程", on_click=restore_sydney)
 
 if "result" not in st.session_state and st.button("查看京都行程範例"):
     trip, plan = kyoto_example()
@@ -303,9 +377,9 @@ if "result" in st.session_state:
             changes = itinerary_changes(plan, updated)
             if budget_summary(trip, plan) != budget_summary(trip, updated):
                 changes.append("費用明細已更新。")
-            st.session_state.result = {
-                "trip": trip, "plan": updated, "changes": changes or ["行程與費用未出現變動。"],
-            }
+            remember_result({
+                "trip": trip, "plan": updated, "changes": changes or ["行程與費用未出現變動。"], "language": "zh-Hant",
+            })
             st.session_state.revision_version += 1
             st.rerun()
         except (PlannerError, st.errors.StreamlitSecretNotFoundError) as error:

@@ -4,10 +4,12 @@ import json
 import re
 import unicodedata
 from collections import Counter
+from copy import deepcopy
 from datetime import date
 
 from groq import APIConnectionError, APIStatusError, Groq
 from jsonschema import ValidationError, validate
+from opencc import OpenCC
 
 MODEL = "openai/gpt-oss-20b"
 SLOTS = {"morning": "上午", "afternoon": "下午", "evening": "晚上"}
@@ -22,6 +24,7 @@ CATEGORIES = {
 }
 PACE_LIMITS = {"悠閒": 3, "適中": 3, "緊湊": 5}
 LOCAL_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
+TRADITIONAL = OpenCC("s2t")
 
 
 class PlannerError(Exception):
@@ -84,6 +87,7 @@ day 從 1 連續編號；同一天盡量集中在相近區域，首末日保留�
 每天都要有 meals，依序用 morning、afternoon、evening 表示三餐。每餐必填 time、food、location。
 所有時間均使用該景點當地的 24 小時制 HH:MM。離開時間需晚於抵達時間，同一天活動依時間排列並留交通緩衝。
 上午活動在 12:00 前開始；從 12:00 起的活動，若到 17:00 已結束則列下午，離開時間超過 17:00 就列晚上。
+有安排下午活動時，抵達時間需在 12:00 之後、離開時間不晚於 17:00，避免重新分組後留下多餘自由時間。
 跨午夜的交通拆成兩天安排。時間是旅遊排程，避免虛構確切營業時間、班次、售價或已查證的來源。
 每天獨立列出早餐、午餐、晚餐的用餐時間、具體菜色與適合用餐的地區或地點類型。
 配合飲食偏好、預算和附近活動，三餐菜色盡量有變化，同一餐勿列出重複菜名。
@@ -95,7 +99,10 @@ known_costs 中已有金額的類別由系統覆蓋，安排時務必將已知�
 預算不足時仍提供可行的取捨。行程與估算均為初步規劃；總金額和預算狀態由程式計算。
 若收到 previous_plan 和 revision，只修改要求涉及的活動、餐點及費用。其餘安排保留。
 若有 scope，只有指定的日期或日期時段可改動；該時段須配合其他保留活動的起訖時間。
-修改指定時段時，把本次修改的活動先留在 scope.slot 原欄位，程式會依新的時間重新分欄。"""
+修改指定時段時，把本次修改的活動先留在 scope.slot 原欄位，程式會依新的時間重新分欄。
+語言要求（必須遵守）：area、name、detail、三餐的 food 與 location、費用 note 等所有顯示給使用者的文字都使用臺灣繁體中文。
+例：Sydney 寫「雪梨」、Flight Taipei to Sydney 寫「搭機從臺北前往雪梨」、Check-in Hotel 寫「飯店辦理入住」。
+沒有通用中文譯名的專有名詞可保留原文並加中文說明。image_title 和 image_city 維持英文或當地正式名稱，僅供圖片搜尋。"""
 
 
 def trip_request(origin, destination, departure, days, people, currency, budget,
@@ -142,7 +149,7 @@ def request_groq(api_key, payload, json_mode=False):
             "json_schema": {"name": "travel_plan", "strict": True, "schema": SCHEMA},
         },
         "reasoning_effort": "low",
-        "temperature": 0.3,
+        "temperature": 0.1,
         "max_completion_tokens": 4500,
     }
     if json_mode:
@@ -220,10 +227,42 @@ def free_time_periods(plan):
     return periods
 
 
+def traditional_plan_text(plan):
+    """Normalize Chinese display text and reject model-generated English-only descriptions."""
+    result = deepcopy(plan)
+    invalid = []
+
+    def convert_fields(record, fields, label):
+        for field in fields:
+            value = record.get(field, "")
+            if not value.strip():
+                continue
+            record[field] = TRADITIONAL.convert(value)
+            if not re.search(r"[\u3400-\u9fff]", record[field]):
+                invalid.append(f"{label}的{field}")
+
+    for day in result["days"]:
+        label = f"第 {day['day']} 天"
+        convert_fields(day, ("area",), label)
+        for slot in SLOTS:
+            for activity in day[slot]:
+                convert_fields(activity, ("name", "detail"), f"{label}{SLOTS[slot]}活動")
+            if slot in day.get("meals", {}):
+                convert_fields(day["meals"][slot], ("food", "location"), f"{label}{MEALS[slot]}")
+    for category, cost in result["costs"].items():
+        convert_fields(cost, ("note",), CATEGORIES[category])
+    if invalid:
+        raise PlannerError(
+            "行程文字必須使用繁體中文。請翻譯以下欄位並保留英文或當地語言的圖片搜尋名稱："
+            + "、".join(invalid[:12])
+        )
+    return result
+
+
 def must_visit_coverage(trip, plan):
     def normalized(text):
         return "".join(
-            char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum()
+            char for char in unicodedata.normalize("NFKC", TRADITIONAL.convert(text)).casefold() if char.isalnum()
         )
 
     activities = [
@@ -295,7 +334,7 @@ def validate_plan(plan, trip, trimmed=False):
 
 
 def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
-    payload = {"trip": trip}
+    payload = {"trip": trip, "response_language": "繁體中文（臺灣）"}
     if previous is not None:
         if not revision.strip():
             raise PlannerError("請輸入想要修改的內容。")
@@ -353,6 +392,7 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
                         # A local activity swap cannot change airfare or the existing lodging.
                         for category in ("intercity", "lodging"):
                             plan["costs"][category] = previous["costs"][category]
+                plan = traditional_plan_text(plan)
                 plan = validate_plan(plan, trip, trimmed)
                 missing = [place for place, matches in must_visit_coverage(trip, plan).items() if not matches]
                 if keep_visits.intersection(missing):

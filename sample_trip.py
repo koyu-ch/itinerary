@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from travel_planner import trip_request
+from travel_planner import CATEGORIES, trip_request, validate_plan
 
 
 def activity(name, arrival, departure, detail):
@@ -9,6 +9,71 @@ def activity(name, arrival, departure, detail):
 
 def meal(time, food, location):
     return {"time": time, "food": food, "location": location}
+
+
+def sydney_reference(trip=None):
+    """Restore the four-day itinerary from the traveler's screenshot."""
+    if trip is None:
+        trip = trip_request(
+            "台北", "雪梨", date(2027, 1, 20), 4, 2, "TWD", 65000,
+            "", "適中", {},
+        )
+
+    def place(name, start, end, detail, image_title=""):
+        return {**activity(name, start, end, detail), "image_title": image_title}
+
+    plan = {
+        "days": [
+            {
+                "day": 1, "area": "雪梨", "image_city": "Sydney",
+                "morning": [place("搭機從台北前往雪梨", "08:00", "12:30", "依原行程時間安排，實際航班及抵達時間待確認。", "Sydney Airport")],
+                "afternoon": [place("飯店辦理入住", "14:00", "15:00", "抵達住宿、辦理入住及放置行李。")],
+                "evening": [place("夜景觀賞－雪梨歌劇院與海港大橋", "18:00", "20:30", "散步欣賞海港、歌劇院與大橋的夜景。", "Sydney Opera House")],
+                "meals": {
+                    "morning": meal("07:00", "三明治、飲品", "出發機場"),
+                    "afternoon": meal("13:00", "簡餐或機上餐點", "依抵達及交通安排"),
+                    "evening": meal("17:30", "炸魚薯條、沙拉", "雪梨海港附近"),
+                },
+            },
+            {
+                "day": 2, "area": "雪梨", "image_city": "Sydney",
+                "morning": [place("邦迪海灘漫步", "09:00", "11:30", "沿海灘步行欣賞海岸風景。", "Bondi Beach")],
+                "afternoon": [place("雪梨塔觀景台", "12:30", "14:00", "登上觀景台俯瞰城市風景。", "Sydney Tower")],
+                "evening": [place("夜市探索－雪梨夜市", "18:00", "20:00", "依當日開放情況選擇市集，品嚐街頭小吃。")],
+                "meals": {
+                    "morning": meal("08:00", "炒蛋、吐司", "住宿附近"),
+                    "afternoon": meal("11:45", "漢堡、薯條", "邦迪海灘周邊"),
+                    "evening": meal("18:45", "市集小吃、烤肉", "雪梨市集"),
+                },
+            },
+            {
+                "day": 3, "area": "雪梨", "image_city": "Blue Mountains",
+                "morning": [place("藍山國家公園一日遊", "08:00", "12:00", "前往藍山欣賞山谷與自然景色。", "Blue Mountains National Park")],
+                "afternoon": [place("三藩市河谷酒莊參觀", "13:00", "15:30", "依原圖保留酒莊名稱，實際地點、營業及交通可行性待確認。")],
+                "evening": [place("自由時間", "16:00", "20:00", "可依個人喜好安排休息或在附近散步。")],
+                "meals": {
+                    "morning": meal("07:00", "燕麥、優格、水果", "住宿附近"),
+                    "afternoon": meal("12:00", "三明治、濃湯", "藍山或沿途"),
+                    "evening": meal("18:30", "牛排或蔬食簡餐", "自由時間所在地"),
+                },
+            },
+            {
+                "day": 4, "area": "雪梨", "image_city": "Sydney",
+                "morning": [place("自由活動", "09:00", "11:00", "依個人需要安排購物或休息。")],
+                "afternoon": [place("前往機場", "12:00", "13:30", "前往機場並辦理登機相關手續。", "Sydney Airport")],
+                "evening": [place("搭機從雪梨返回台北", "15:00", "19:30", "依原圖保留時段，實際航班及抵達時間待確認。", "Sydney Airport")],
+                "meals": {
+                    "morning": meal("08:30", "吐司、咖啡", "住宿附近"),
+                    "afternoon": meal("13:30", "三明治或沙拉", "機場餐飲區"),
+                    "evening": meal("17:00", "機上套餐", "機上"),
+                },
+            },
+        ],
+        "costs": {category: _cost("unknown", None, None, "原圖未提供費用，待確認。") for category in CATEGORIES},
+    }
+    plan = validate_plan(plan, trip)
+    plan["notes"] = "已還原原圖的活動及起訖時間。三餐為補充建議，費用依已知金額或待確認顯示；酒莊名稱及航班時間請再確認。"
+    return trip, plan
 
 
 def kyoto_example():
