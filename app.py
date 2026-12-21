@@ -7,7 +7,7 @@ import streamlit as st
 
 from manual_edits import edit_itinerary
 from landmark_photos import find_landmark_photos
-from sample_trip import indoor_example, kyoto_example, sydney_reference
+from sample_trip import SYDNEY_REVISION, indoor_example, kyoto_example, sydney_reference, sydney_reference_revision
 from travel_guide import illustrated_activity_names, render_travel_guide
 from travel_planner import (
     CATEGORIES,
@@ -66,13 +66,15 @@ def remember_result(result):
         saved[trip_key(result["trip"])] = deepcopy(result)
 
 
-def restore_sydney():
+def restore_sydney(revised=False):
     active = st.session_state.get("result", {}).get("trip")
     if (active and active["destination"].casefold() in ("雪梨", "悉尼", "sydney")
             and active["origin"].casefold() in ("台北", "臺北", "taipei")
             and active["departure"] == "2027-01-20" and active["days"] == 4
             and active["people"] == 2 and active["pace"] == "適中"):
-        trip, plan = sydney_reference({**active, "destination": "雪梨"})
+        trip, plan = sydney_reference({
+            **active, "destination": "雪梨", "budget": 65000, "currency": "TWD", "known_costs": {},
+        })
     else:
         trip, plan = sydney_reference()
     fields = {
@@ -87,7 +89,14 @@ def restore_sydney():
         st.session_state[f"trip_{key}"] = value
     for category in CATEGORIES:
         st.session_state[f"cost_{category}"] = trip["known_costs"].get(category)
-    remember_result({"trip": trip, "plan": plan, "changes": [], "language": "zh-Hant"})
+    changes = []
+    if revised:
+        updated = sydney_reference_revision(trip, plan)
+        changes = itinerary_changes(plan, updated)
+        plan = updated
+    remember_result({
+        "trip": trip, "plan": plan, "changes": changes, "language": "zh-Hant", "reference": "sydney-2027-01-20",
+    })
     st.session_state.revision_version = st.session_state.get("revision_version", 0) + 1
 
 
@@ -152,8 +161,9 @@ def manual_editor(result, version):
             st.rerun()
 
 
-if st.query_params.get("itinerary") == "sydney-2027-01-20" and "result" not in st.session_state:
-    restore_sydney()
+reference_query = st.query_params.get("itinerary")
+if reference_query in ("sydney-2027-01-20", "sydney-2027-01-20-revised") and "result" not in st.session_state:
+    restore_sydney(revised=reference_query.endswith("-revised"))
 
 defaults = {
     "origin": "", "destination": "", "departure": date.today() + timedelta(days=30),
@@ -361,25 +371,36 @@ if "result" in st.session_state:
             st.rerun()
         st.stop()
 
+    is_sydney_reference = result.get("reference") == "sydney-2027-01-20"
     with st.form(f"revision_{version}"):
         day = st.selectbox("修改範圍", [None, *range(1, trip["days"] + 1)],
+                           index=1 if is_sydney_reference else 0,
                            format_func=lambda value: "由 AI 依要求判斷" if value is None else f"第 {value} 天")
         slot = st.selectbox("指定時段（選填）", [None, *SLOTS],
+                            index=2 if is_sydney_reference else 0,
                             format_func=lambda value: "全日" if value is None else SLOTS[value])
-        revision = st.text_area("修改要求", placeholder="例如：第二天下午改成室內景點", max_chars=1000)
+        revision = st.text_area("修改要求", value=SYDNEY_REVISION if is_sydney_reference else "",
+                                placeholder="例如：第二天下午改成室內景點", max_chars=1000)
         revise = st.form_submit_button("更新行程", type="primary")
     if revise:
         try:
             if slot and day is None:
                 raise PlannerError("指定時段前，請先選擇要修改的日期。")
-            with st.spinner("正在調整並重新計算費用…"):
-                updated = plan_trip(api_key(), trip, plan, revision, day=day, slot=slot)
+            replay = is_sydney_reference and day == 1 and slot == "afternoon" and revision.strip() == SYDNEY_REVISION
+            if replay:
+                updated = sydney_reference_revision(trip, plan)
+            else:
+                with st.spinner("正在調整並重新計算費用…"):
+                    updated = plan_trip(api_key(), trip, plan, revision, day=day, slot=slot)
             changes = itinerary_changes(plan, updated)
             if budget_summary(trip, plan) != budget_summary(trip, updated):
                 changes.append("費用明細已更新。")
-            remember_result({
+            updated_result = {
                 "trip": trip, "plan": updated, "changes": changes or ["行程與費用未出現變動。"], "language": "zh-Hant",
-            })
+            }
+            if replay:
+                updated_result["reference"] = result["reference"]
+            remember_result(updated_result)
             st.session_state.revision_version += 1
             st.rerun()
         except (PlannerError, st.errors.StreamlitSecretNotFoundError) as error:

@@ -1,6 +1,7 @@
+from copy import deepcopy
 from datetime import date, timedelta
 
-from travel_planner import CATEGORIES, trip_request, validate_plan
+from travel_planner import trip_request, validate_plan
 
 
 def activity(name, arrival, departure, detail):
@@ -26,13 +27,13 @@ def sydney_reference(trip=None):
         "days": [
             {
                 "day": 1, "area": "雪梨", "image_city": "Sydney",
-                "morning": [place("搭機從台北前往雪梨", "08:00", "12:30", "依原行程時間安排，實際航班及抵達時間待確認。", "Sydney Airport")],
+                "morning": [place("搭機從台北前往雪梨", "08:00", "12:30", "國際航班，抵達雪梨金斯福德・史密斯機場。實際航班時間待確認。", "Sydney Airport")],
                 "afternoon": [place("飯店辦理入住", "14:00", "15:00", "抵達住宿、辦理入住及放置行李。")],
-                "evening": [place("夜景觀賞－雪梨歌劇院與海港大橋", "18:00", "20:30", "散步欣賞海港、歌劇院與大橋的夜景。", "Sydney Opera House")],
+                "evening": [place("夜景觀賞－雪梨歌劇院與海港大橋", "18:00", "20:30", "步行至歌劇院，欣賞夜景並拍照。", "Sydney Opera House")],
                 "meals": {
-                    "morning": meal("07:00", "三明治、飲品", "出發機場"),
-                    "afternoon": meal("13:00", "簡餐或機上餐點", "依抵達及交通安排"),
-                    "evening": meal("17:30", "炸魚薯條、沙拉", "雪梨海港附近"),
+                    "morning": meal("07:00", "機上餐（含素食選項）", "機上"),
+                    "afternoon": meal("13:00", "義大利麵", "雪梨港附近咖啡廳（環形碼頭）"),
+                    "evening": meal("19:00", "海鮮餐（龍蝦、牡蠣）", "岩石區海鮮餐廳"),
                 },
             },
             {
@@ -69,11 +70,34 @@ def sydney_reference(trip=None):
                 },
             },
         ],
-        "costs": {category: _cost("unknown", None, None, "原圖未提供費用，待確認。") for category in CATEGORIES},
+        "costs": {
+            "intercity": _cost("estimate", 20000, 25000, "往返機票估算，含稅"),
+            "lodging": _cost("estimate", 12000, 15000, "四晚市中心酒店"),
+            "local_transport": _cost("estimate", 4000, 5000, "機場快線、公共交通"),
+            "food": _cost("estimate", 8000, 10000, "三餐及小吃"),
+            "tickets": _cost("estimate", 2000, 3000, "景點門票、導覽團"),
+            "other": _cost("estimate", 2000, 3000, "備用與雜費"),
+        },
     }
     plan = validate_plan(plan, trip)
-    plan["notes"] = "已還原原圖的活動及起訖時間。三餐為補充建議，費用依已知金額或待確認顯示；酒莊名稱及航班時間請再確認。"
+    plan["notes"] = "已還原截圖的活動、起訖時間、第一天三餐及費用粗估。其餘三餐為補充建議；酒莊名稱、住宿晚數及航班時間請再確認。"
     return trip, plan
+
+
+SYDNEY_REVISION = "安排一個輕鬆的觀光景點"
+
+
+def sydney_reference_revision(trip, previous):
+    """Replay the traveler's recorded first-day afternoon revision."""
+    updated = deepcopy(previous)
+    updated["days"][0]["afternoon"] = [{
+        **activity("輕鬆觀光－雪梨皇家植物園", "14:00", "16:00",
+                   "漫步於植物園內，欣賞多樣植物與城市景觀，適合放鬆與拍照。"),
+        "image_title": "Royal Botanic Garden, Sydney",
+    }]
+    updated = validate_plan(updated, trip)
+    updated["notes"] = "已還原截圖中的第一天下午修改結果，費用為原圖粗估，實際價格及交通待確認。"
+    return updated
 
 
 def kyoto_example():
