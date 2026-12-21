@@ -17,6 +17,7 @@ from travel_planner import (
     PlannerError,
     activity_label,
     budget_summary,
+    covered_period,
     free_time_limit,
     free_time_periods,
     itinerary_changes,
@@ -290,7 +291,7 @@ if "result" in st.session_state:
         scheduled_date = date.fromisoformat(trip["departure"]) + timedelta(days=day["day"] - 1)
         row = {"日期": f"第 {day['day']} 天 · {scheduled_date:%m/%d}", "區域": day["area"]}
         for slot, label in SLOTS.items():
-            row[label] = "／".join(activity_label(activity) for activity in day[slot]) or "自由時間"
+            row[label] = "／".join(activity_label(activity) for activity in day[slot]) or covered_period(day, slot) or "自由時間"
         row_data.append(row)
     st.dataframe(row_data, hide_index=True, width="stretch")
     for day in plan["days"]:
@@ -298,7 +299,7 @@ if "result" in st.session_state:
             for slot, label in SLOTS.items():
                 st.caption(label)
                 if not day[slot]:
-                    st.text("自由時間")
+                    st.text(covered_period(day, slot) or "自由時間")
                 for activity in day[slot]:
                     st.text(f"{activity_label(activity)}｜{activity['detail']}")
                 meal = day.get("meals", {}).get(slot)

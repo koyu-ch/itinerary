@@ -25,6 +25,15 @@ CATEGORIES = {
 PACE_LIMITS = {"悠閒": 3, "適中": 3, "緊湊": 5}
 LOCAL_TIME = re.compile(r"(?:[01]\d|2[0-3]):[0-5]\d")
 TRADITIONAL = OpenCC("s2t")
+FREE_ACTIVITY = re.compile(
+    r"自由(?:時間|時段|活動|行動|安排|休息|探索|时间|时段|活动|行动)|"
+    r"free\s*time|free\s*period|leisure\s*time", re.I,
+)
+ACTIVITY_WINDOWS = {
+    "morning": (8 * 60, 12 * 60),
+    "afternoon": (12 * 60, 17 * 60),
+    "evening": (17 * 60 + 1, 21 * 60),
+}
 
 
 class PlannerError(Exception):
@@ -33,6 +42,10 @@ class PlannerError(Exception):
 
 class PlanFormatError(PlannerError):
     """The model response may succeed when retried in JSON object mode."""
+
+
+class FreeTimeLimitError(PlannerError):
+    """An otherwise usable draft needs additional planned activities."""
 
 
 def object_schema(properties):
@@ -78,6 +91,7 @@ day 從 1 連續編號；同一天盡量集中在相近區域，首末日保留�
 悠閒行程每天最多三筆活動，每時段至多一筆，選擇低強度活動、較長停留時間及較短移動距離；適中行程每個時段最多一筆。
 全程自由時間有嚴格上限：1 至 3 天全程最多 1 個，4 天以上全程最多 2 個（不是每天的上限）。
 上午、下午、晚上每個空陣列都算 1 個自由時間；活動名稱寫成「自由時間」「自由活動」等也算 1 個。
+規劃時先為每天三個時段安排活動，僅在全程上限內留白；往返機場、入住所需時間也可安排為具體活動。
 其餘時段安排具體活動、景點或必要交通；悠閒行程可以安排明確地點的散步、咖啡店或休息活動。
 回傳前計算全程自由時間數量，確保符合上限；修改行程時也須計入所有保留日期及時段。
 未安排活動的時段回傳空陣列。餐飲、步行與轉乘可寫進活動說明，無須每件事都另列一筆。
@@ -211,20 +225,137 @@ def free_time_limit(days):
     return 1 if days <= 3 else 2
 
 
+def time_minutes(value):
+    return int(value[:2]) * 60 + int(value[3:])
+
+
+def clock_label(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def period_gaps(day, slot, *, include_meals=False):
+    start, end = ACTIVITY_WINDOWS[slot]
+    occupied = [
+        (time_minutes(item["arrival"]), time_minutes(item["departure"]))
+        for period in SLOTS for item in day[period]
+        if LOCAL_TIME.fullmatch(item.get("arrival") or "") and LOCAL_TIME.fullmatch(item.get("departure") or "")
+    ]
+    if include_meals:
+        occupied.extend(
+            (time_minutes(meal["time"]), time_minutes(meal["time"]) + 30)
+            for meal in day.get("meals", {}).values() if LOCAL_TIME.fullmatch(meal.get("time") or "")
+        )
+    gaps = []
+    cursor = start
+    for busy_start, busy_end in sorted(occupied):
+        if busy_end <= cursor or busy_start >= end:
+            continue
+        if busy_start > cursor:
+            gaps.append((cursor, busy_start))
+        cursor = max(cursor, busy_end)
+    if cursor < end:
+        gaps.append((cursor, end))
+    return [gap for gap in gaps if gap[1] - gap[0] >= 30]
+
+
+def covered_period(day, slot):
+    if day[slot] or period_gaps(day, slot):
+        return ""
+    start, end = ACTIVITY_WINDOWS[slot]
+    overlapping = [
+        item["name"] for period in SLOTS for item in day[period]
+        if LOCAL_TIME.fullmatch(item.get("arrival") or "") and LOCAL_TIME.fullmatch(item.get("departure") or "")
+        and time_minutes(item["arrival"]) < end and time_minutes(item["departure"]) > start
+    ]
+    return f"行程延續：{'、'.join(overlapping)}" if overlapping else ""
+
+
 def free_time_periods(plan):
     periods = []
     for day in plan["days"]:
         for slot, label in SLOTS.items():
             activities = day[slot]
-            if not activities:
+            if not activities and not covered_period(day, slot):
                 periods.append(f"第 {day['day']} 天{label}")
                 continue
             for activity in activities:
                 name = activity.get("name", "")
-                if re.search(r"自由(?:時間|時段|活動|行動|安排|休息|探索|时间|时段|活动|行动)|"
-                             r"free\s*time|free\s*period|leisure\s*time", name, re.I):
+                if FREE_ACTIVITY.search(name):
                     periods.append(f"第 {day['day']} 天{label}")
     return periods
+
+
+def suggested_activity(day, slot, start, end):
+    area = day["area"]
+    names = {
+        "morning": f"{area}街區散步與拍照",
+        "afternoon": f"{area}咖啡館品嚐在地飲品",
+        "evening": f"{area}住宿周邊欣賞夜景",
+    }
+    return {
+        "name": names[slot], "arrival": clock_label(start), "departure": clock_label(end),
+        "detail": "系統依當天區域補排的低強度活動建議。請選擇上一景點或住宿附近、符合個人限制且開放的地點。",
+        "image_title": "",
+    }
+
+
+def make_room_for_activity(day, limit):
+    if sum(len(day[slot]) for slot in SLOTS) < limit:
+        return True
+    for slot in SLOTS:
+        items = day[slot]
+        if len(items) < 2 or any(FREE_ACTIVITY.search(item["name"]) for item in items[-2:]):
+            continue
+        first, second = items[-2:]
+        details = "；".join(
+            f"{item['arrival']}–{item['departure']} {item['name']}。{item['detail']}" for item in (first, second)
+        )
+        items[-2:] = [{
+            **first, "name": f"{first['name']}、{second['name']}",
+            "departure": second["departure"], "detail": details,
+        }]
+        return True
+    return False
+
+
+def fill_excess_free_time(plan, trip):
+    """Repair a new itinerary using its own areas and gap times without inventing venues."""
+    updated = deepcopy(plan)
+    allowed = free_time_limit(trip["days"])
+    def fill_empty_periods():
+        count = len(free_time_periods(updated))
+        for day in updated["days"]:
+            for slot in SLOTS:
+                if count <= allowed:
+                    return count
+                if day[slot] or covered_period(day, slot):
+                    continue
+                gaps = period_gaps(day, slot, include_meals=True) or period_gaps(day, slot)
+                if not gaps or not make_room_for_activity(day, trip["daily_activity_limit"]):
+                    continue
+                gap_start, gap_end = max(gaps, key=lambda gap: gap[1] - gap[0])
+                duration = min(60, gap_end - gap_start)
+                preferred = {"morning": 9 * 60, "afternoon": 14 * 60, "evening": 18 * 60}[slot]
+                start = max(gap_start, min(preferred, gap_end - duration))
+                day[slot].append(suggested_activity(day, slot, start, start + duration))
+                count = len(free_time_periods(updated))
+        return count
+
+    # Preserve the model's explicit free activities where possible.
+    count = fill_empty_periods()
+    for day in updated["days"]:
+        for slot in SLOTS:
+            for index, item in enumerate(day[slot]):
+                if count <= allowed:
+                    break
+                if FREE_ACTIVITY.search(item["name"]):
+                    day[slot][index] = suggested_activity(
+                        day, slot, time_minutes(item["arrival"]), time_minutes(item["departure"]),
+                    )
+                    count = len(free_time_periods(updated))
+    if count > allowed:
+        fill_empty_periods()
+    return updated
 
 
 def traditional_plan_text(plan):
@@ -278,7 +409,7 @@ def must_visit_coverage(trip, plan):
     return coverage
 
 
-def validate_plan(plan, trip, trimmed=False):
+def validate_plan(plan, trip, trimmed=False, *, allow_free_time=False):
     plan = normalize_plan_slots(plan)
     days = plan["days"]
     if [day["day"] for day in days] != list(range(1, trip["days"] + 1)):
@@ -294,13 +425,6 @@ def validate_plan(plan, trip, trimmed=False):
         for position, slot in enumerate(SLOTS):
             day[slot] = day[slot][:keep[position]]
         trimmed = True
-    free_periods = free_time_periods(plan)
-    allowed = free_time_limit(trip["days"])
-    if len(free_periods) > allowed:
-        raise PlannerError(
-            f"全程最多只能有 {allowed} 個自由時間，目前有 {len(free_periods)} 個"
-            f"（{'、'.join(free_periods)}）。請為超出上限的時段安排具體活動或調整時間。"
-        )
     for day in days:
         activities = sorted((activity for slot in SLOTS for activity in day[slot]),
                             key=lambda item: item.get("arrival", ""))
@@ -315,6 +439,13 @@ def validate_plan(plan, trip, trimmed=False):
                 or any(end and start and end > start for end, start in zip(departures, arrivals[1:]))
                 or meal_times != sorted(meal_times)):
             raise PlannerError("活動時間有重疊或順序錯誤，請依抵達、停留、離開的順序重新安排。")
+    free_periods = free_time_periods(plan)
+    allowed = free_time_limit(trip["days"])
+    if len(free_periods) > allowed and not allow_free_time:
+        raise FreeTimeLimitError(
+            f"全程最多只能有 {allowed} 個自由時間，目前有 {len(free_periods)} 個"
+            f"（{'、'.join(free_periods)}）。請為超出上限的時段安排具體活動或調整時間。"
+        )
     plan["notes"] = "已依選定步調精簡活動，受影響的費用待確認。" if trimmed else ""
     if trimmed:
         for category in ("tickets", "local_transport"):
@@ -333,6 +464,18 @@ def validate_plan(plan, trip, trimmed=False):
     return plan
 
 
+def repaired_initial_plan(plan, trip, trimmed):
+    usable = validate_plan(plan, trip, trimmed, allow_free_time=True)
+    repaired = validate_plan(fill_excess_free_time(usable, trip), trip, trimmed)
+    for category in ("food", "tickets", "local_transport"):
+        if category not in trip["known_costs"] and repaired["costs"][category]["status"] == "estimate":
+            repaired["costs"][category] = {
+                "status": "unknown", "low": None, "high": None, "note": "系統補排活動後待重新估算。",
+            }
+    repaired["notes"] = "系統已依自由時間上限補排活動建議，補排活動的詳細地點與受影響費用請確認。"
+    return repaired
+
+
 def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
     payload = {"trip": trip, "response_language": "繁體中文（臺灣）"}
     if previous is not None:
@@ -347,6 +490,7 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
             payload["scope"] = {"day": day, "slot": slot}
     try:
         json_mode = any(trip.get(field) for field in ("must_visits", "dietary_preferences", "restrictions", "companions"))
+        fallback = None
         keep_visits = {
             place for place, matches in must_visit_coverage(trip, previous).items() if matches
         } if previous and trip.get("must_visits") else set()
@@ -355,9 +499,15 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
                 plan = request_groq(api_key, payload, json_mode=True) if json_mode else request_groq(api_key, payload)
             except PlanFormatError:
                 if attempt:
+                    if fallback is not None:
+                        return fallback
                     raise
                 json_mode = not json_mode
                 continue
+            except PlannerError:
+                if fallback is not None:
+                    return fallback
+                raise
             try:
                 trimmed = False
                 # A scoped edit preserves the original itinerary even if the model changes other days.
@@ -400,11 +550,30 @@ def plan_trip(api_key, trip, previous=None, revision="", day=None, slot=None):
                 if missing and not attempt:
                     payload["validation_feedback"] = f"未排入必訪項目：{'、'.join(missing)}。若可行，請安排並保留原名稱。"
                     continue
+                if fallback is not None:
+                    fallback_missing = sum(not matches for matches in must_visit_coverage(trip, fallback).values())
+                    if len(missing) > fallback_missing:
+                        return fallback
                 return plan
             except PlannerError as error:
+                if previous is None and isinstance(error, FreeTimeLimitError):
+                    try:
+                        candidate = repaired_initial_plan(plan, trip, trimmed)
+                    except PlannerError:
+                        candidate = None
+                    if candidate is not None:
+                        missing = sum(not matches for matches in must_visit_coverage(trip, candidate).values())
+                        fallback_missing = sum(not matches for matches in must_visit_coverage(trip, fallback).values()) if fallback else None
+                        if fallback is None or missing <= fallback_missing:
+                            fallback = candidate
                 if attempt:
+                    if fallback is not None:
+                        return fallback
                     raise
-                payload["validation_feedback"] = str(error)
+                payload["validation_feedback"] = (
+                    str(error) + " 請先修正上述時段，讓每個需補排的上午、下午或晚上各有可行的具體活動。"
+                    if isinstance(error, FreeTimeLimitError) else str(error)
+                )
     except (KeyError, TypeError, IndexError, AttributeError):
         raise PlannerError("AI 回傳的行程格式不完整，請重試。") from None
 
