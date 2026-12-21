@@ -251,7 +251,7 @@ if "result" in st.session_state:
                 guide_bytes = render_travel_guide(trip, plan, photos)
             st.session_state.travel_guide = {
                 "version": version, "image": guide_bytes, "layout": "journal", "illustrated": bool(illustrated),
-                "sources": [(photo.name, photo.source) for day in photos.values() for photo in day],
+                "sources": list(dict.fromkeys((photo.name, photo.source) for day in photos.values() for photo in day)),
             }
         except OSError as error:
             st.error(f"無法生成旅遊指南。{error}")

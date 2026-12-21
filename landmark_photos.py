@@ -2,6 +2,7 @@ import json
 import os
 import re
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from html import unescape
@@ -36,15 +37,25 @@ class LandmarkPhoto:
     activity: str = ""
 
 
-def activity_titles(name):
+def activity_titles(name, image_title="", detail=""):
     titles = []
-    for part in re.split(r"[（）()／｜]", name):
+    parts = re.split(r"[（）()／｜]", image_title) + re.split(r"[（）()／｜]", name)
+    for clause in re.split(r"[，。；、]", detail):
+        if re.search(r"(博物館|美術館|國家公園|購物中心|海灘|海灘公園|廣場|觀景台|老街|古城|市場|寺廟)$", clause.strip()):
+            parts.append(clause)
+    for part in parts:
         part = part.strip()
-        if not 3 <= len(part) <= 80 or re.search(r"[\r\n|{}?!！？]", part):
+        minimum = 2 if re.search(r"[\u3400-\u9fff\uac00-\ud7a3]", part) else 3
+        if not minimum <= len(part) <= 80 or re.search(r"[\r\n|{}?!！？]", part):
             continue
-        trimmed = re.sub(r"^(前往|抵達|參觀|参观|遊覽|游览|造訪|走訪|探訪|漫步於)", "", part).strip()
-        trimmed = re.sub(r"(參觀|散步|漫步|打卡|逛街|巡禮|夜景|觀光|拍照|導覽|購物|周邊)$", "", trimmed).strip()
-        titles.extend(candidate for candidate in (part, trimmed) if len(candidate) >= 3)
+        trimmed = re.sub(r"^(?:(?:前往|抵達|返回|回到|參觀|参观|遊覽|游览|造訪|走訪|探訪|漫步於|逛逛|逛)\s*)+", "", part).strip()
+        trimmed = re.sub(r"(?:(?:一日遊|一日游|參觀|散步|漫步|徒步|打卡|逛街|巡禮|夜景|觀光|拍照|導覽|購物|周邊|夜遊)\s*)+$", "", trimmed).strip()
+        titles.extend(candidate for candidate in (trimmed, part) if len(candidate) >= minimum)
+    # Traditional Chinese names used by older Sydney itinerary results.
+    if any("皮特街購物中心" in title or "皮特街購物商場" in title for title in titles):
+        titles.append("Pitt Street Mall")
+    if any(title in ("雪梨市區", "悉尼市區", "悉尼市区", "雪梨") for title in titles):
+        titles.append("Sydney")
     return list(dict.fromkeys(titles))
 
 
@@ -161,11 +172,13 @@ def wikimedia_photo(entry):
 
 
 def find_landmark_photos(trip, plan, skip_names=()):
-    activities = [(day["day"], activity["name"], day["area"]) for day in plan["days"]
+    activities = [(day["day"], activity, day["area"]) for day in plan["days"]
                   for slot in SLOTS for activity in day[slot] if activity["name"] not in skip_names]
-    names = {name: activity_titles(name) for _, name, _ in activities}
-    local = {name: local_photo(name, f"{trip['destination']} {area}") for _, name, area in activities}
-    titles = sorted({title for name in names if not local[name] for title in names[name]})
+    names = {(day, item["name"]): activity_titles(item["name"], item.get("image_title", ""), item.get("detail", ""))
+             for day, item, _ in activities}
+    local = {(day, item["name"]): local_photo(item["name"], f"{trip['destination']} {area}")
+             for day, item, area in activities}
+    titles = sorted({title for key in names if not local[key] for title in names[key]})
     by_language = {"zh": [], "en": [], "ko": []}
     for title in titles:
         if re.search(r"[\uac00-\ud7a3]", title):
@@ -176,24 +189,32 @@ def find_landmark_photos(trip, plan, skip_names=()):
             by_language["en"].append(title)
     images = {}
     for language, query_titles in by_language.items():
-        images.update(wikipedia_images(language, query_titles[:50]))
-    info = commons_info(list(dict.fromkeys(images.values()))[:40])
+        for start in range(0, len(query_titles), 25):
+            images.update(wikipedia_images(language, query_titles[start:start + 25]))
+    files = list(dict.fromkeys(images.values()))
+    info = {}
+    for start in range(0, len(files), 25):
+        info.update(commons_info(files[start:start + 25]))
     matches = {
-        name: next(((title, images[title]) for title in candidates if title in images and images[title] in info), None)
-        for name, candidates in names.items() if not local[name]
+        key: [(title, images[title]) for title in candidates if title in images and images[title] in info]
+        for key, candidates in names.items() if not local[key]
     }
-    selected_files = list(dict.fromkeys(match[1] for match in matches.values() if match))[:8]
-    fetched = {file: wikimedia_photo(info[file]) for file in selected_files}
+    selected_files = list(dict.fromkeys(match[0][1] for match in matches.values() if match))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        fetched = dict(zip(selected_files, pool.map(wikimedia_photo, (info[file] for file in selected_files))))
 
     by_day = {}
-    used = set()
-    inventories = [(day, name, local[name]) for day, name, _ in activities]
-    for day, name, photo in inventories:
-        if not photo and matches.get(name):
-            title, filename = matches[name]
-            if photo := fetched.get(filename):
-                photo = replace(photo, name=title)
-        if photo and photo.source not in used and len(by_day.get(day, [])) < 2:
+    for day, item, _ in activities:
+        name = item["name"]
+        key = (day, name)
+        photo = local[key]
+        if not photo:
+            for title, filename in matches.get(key, []):
+                if filename not in fetched:
+                    fetched[filename] = wikimedia_photo(info[filename])
+                if photo := fetched[filename]:
+                    photo = replace(photo, name=title)
+                    break
+        if photo:
             by_day.setdefault(day, []).append(replace(photo, activity=name))
-            used.add(photo.source)
     return by_day

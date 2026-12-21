@@ -71,6 +71,7 @@ FILLS = ("#FFD974", "#FFB087", "#F9C95E", "#CADD9D", "#FFB4A1")
 ATLAS = Path(__file__).with_name("assets") / "landmark-stickers.png"
 TRAVEL_ATLAS = ATLAS.with_name("travel-stickers.png")
 SEOUL_ATLAS = ATLAS.with_name("seoul-stickers.png")
+SYDNEY_ATLAS = ATLAS.with_name("sydney-stickers.png")
 LANDMARKS = (
     ("東京鐵塔", "东京铁塔", "東京タワー", "tokyo tower"),
     ("淺草寺", "浅草寺", "淺草觀音寺", "雷門", "senso-ji", "sensō-ji", "kaminarimon"),
@@ -83,40 +84,55 @@ LANDMARKS = (
     ("仲見世通", "仲見世商店街", "nakamise"),
     ("隅田川", "sumida river"),
     ("芝公園", "shiba park"),
-    (),  # The last travel sticker is the guide's luggage decoration.
+    ("辦理入住", "办理入住", "飯店入住", "酒店入住", "寄放行李", "check-in", "check in"),
     ("景福宮", "景福宫", "gyeongbokgung", "경복궁"),
     ("北村韓屋", "北村韩屋", "bukchon", "북촌한옥마을", "북촌"),
     ("南山塔", "南山首爾塔", "南山首尔塔", "首爾塔", "首尔塔", "n seoul tower", "namsan tower", "n서울타워", "남산서울타워"),
     ("明洞", "myeongdong", "myeong-dong", "명동"),
     ("東大門設計廣場", "东大门设计广场", "dongdaemun design plaza", "동대문디자인플라자", "ddp"),
     ("清溪川", "cheonggyecheon", "청계천"),
+    ("雪梨歌劇院", "悉尼歌劇院", "悉尼歌剧院", "sydney opera house"),
+    ("藍山", "蓝山", "三姐妹峰", "三姊妹峰", "blue mountains", "three sisters", "echo point"),
+    ("岩石區", "岩石区", "岩石地區", "the rocks"),
+    ("雪梨塔", "悉尼塔", "sydney tower", "centrepoint tower"),
+    ("邦迪海灘", "邦迪海滩", "邦代海灘", "邦代海滩", "bondi beach", "bondi"),
+    ("雪梨港", "悉尼港", "海港大橋", "海港大桥", "海港夜景", "海港遊船", "海港游船",
+     "sydney harbour", "sydney harbor"),
 )
 
 
 def atlas_for(index):
-    return (ATLAS, TRAVEL_ATLAS, SEOUL_ATLAS)[index // 6]
+    return (ATLAS, TRAVEL_ATLAS, SEOUL_ATLAS, SYDNEY_ATLAS)[index // 6]
 
 
-def landmark_index(name, location):
-    name = name.casefold()
-    for index, aliases in enumerate(LANDMARKS):
-        if not atlas_for(index).is_file():
-            continue
-        if index == 4 and not re.search(r"京都|kyoto|東山", location, re.I):
-            continue
-        if any(alias in name for alias in aliases):
-            return index
+def landmark_index(name, location, detail="", image_title=""):
+    sydney = re.search(r"雪梨|悉尼|sydney|藍山|蓝山|blue mountains", location, re.I)
+    for text in (name, image_title):
+        for index, aliases in enumerate(LANDMARKS):
+            if not atlas_for(index).is_file():
+                continue
+            if index == 4 and not re.search(r"京都|kyoto|東山", location, re.I):
+                continue
+            if index >= 18 and not sydney:
+                continue
+            if any(alias in text.casefold() for alias in aliases):
+                return index
+    if sydney and SYDNEY_ATLAS.is_file():
+        for index, aliases in enumerate(LANDMARKS[18:], start=18):
+            if any(alias in detail.casefold() for alias in aliases):
+                return index
     return None
 
 
 def illustrated_activity_names(trip, plan):
     return {
         item["name"] for day in plan["days"] for slot in SLOTS for item in day[slot]
-        if landmark_index(item["name"], f"{trip['destination']} {day['area']}") is not None
+        if landmark_index(item["name"], f"{trip['destination']} {day['area']}",
+                          item.get("detail", ""), item.get("image_title", "")) is not None
     }
 
 
-@lru_cache(maxsize=18)
+@lru_cache(maxsize=24)
 def sticker(index):
     asset = atlas_for(index)
     if not asset.is_file():
@@ -125,7 +141,13 @@ def sticker(index):
         cell_w, cell_h = sheet.width // 3, sheet.height // 2
         cell = index % 6
         x, y = (cell % 3) * cell_w, (cell // 3) * cell_h
-        cell = sheet.crop((x, y, x + cell_w, y + cell_h)).convert("RGBA")
+        bounds = (x, y, x + cell_w, y + cell_h)
+        if asset == SYDNEY_ATLAS:
+            # This atlas has a slightly higher row and offset lower-row gaps.
+            columns = (0, 512, 1024, 1536) if cell < 3 else (0, 490, 1012, 1536)
+            row = (0, 495) if cell < 3 else (495, 1024)
+            bounds = (columns[cell % 3], row[0], columns[cell % 3 + 1], row[1])
+        cell = sheet.crop(bounds).convert("RGBA")
     bounds = cell.getchannel("A").getbbox()
     return ImageOps.contain(cell.crop(bounds), (COLUMN - 28, 140)) if bounds else None
 
@@ -167,7 +189,7 @@ def day_card(trip, day, start, photos):
     steps = []
     for period in SLOTS:
         for item in day[period]:
-            index = landmark_index(item["name"], location)
+            index = landmark_index(item["name"], location, item.get("detail", ""), item.get("image_title", ""))
             artwork = sticker(index) if index is not None else None
             photo = photos_by_activity.get(item["name"]) if artwork is None else None
             artwork = artwork if artwork is not None else small_photo(photo)
@@ -272,8 +294,12 @@ def footer(trip, plan, photos_by_day, width):
     if used_art:
         reminder += " 地標插畫為示意。"
     lines.extend(wrap(reminder, regular, width - 38))
+    credited = set()
     for photos in photos_by_day.values():
         for photo in photos:
+            if photo.source in credited:
+                continue
+            credited.add(photo.source)
             lines.extend(wrap(f"{photo.name} · {photo.author or 'Wikimedia Commons'} · {photo.license} · "
                               f"{unquote(photo.source.removeprefix('https://'))}", regular, width - 38))
     panel = Image.new("RGB", (width, 24 + len(lines) * 25), PAPER)

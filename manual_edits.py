@@ -18,6 +18,11 @@ def edit_itinerary(trip, previous, day_number, slot, activities, meal):
             raise PlannerError("請填寫活動名稱。移除既有活動時，請勾選「移除」。")
         if not all(LOCAL_TIME.fullmatch(item[key]) for key in ("arrival", "departure")):
             raise PlannerError(f"「{item['name']}」的抵達和離開時間請用 24 小時制，例如 09:30。")
+        for original in original_activities:
+            if (item["name"], item.get("detail", "")) == (original["name"], original.get("detail", "")):
+                if original.get("image_title"):
+                    item["image_title"] = original["image_title"]
+                break
         cleaned_activities.append(item)
 
     cleaned_meal = {key: value.strip() for key, value in meal.items()}

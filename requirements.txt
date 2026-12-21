@@ -1,4 +1,4 @@
-# Streamlit Community Cloud dependencies; reload shared planner validation.
+# Streamlit Community Cloud dependencies; reload planner and guide image matching.
 streamlit>=1.52,<2
 groq>=0.30,<2
 jsonschema>=4.18,<5
